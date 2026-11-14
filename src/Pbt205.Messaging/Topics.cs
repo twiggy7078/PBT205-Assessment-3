@@ -21,4 +21,14 @@ public static class Topics
     public const string Position = "position";
     public const string Query = "query";
     public const string QueryResponse = "query-response";
+
+    // Task 3 extension (contracts v2, Assessment 3). See docs/message-contracts.md.
+    // presence: Joined, Heartbeat and Left from person, Removed from tracker. Routing key is the person id.
+    public const string Presence = "presence";
+
+    // infection: the flag command marks a person as infected. Routing key is the flagged person.
+    public const string Infection = "infection";
+
+    // alert: the tracker's exposure alerts. Routing key is the alerted person's client id.
+    public const string Alert = "alert";
 }
