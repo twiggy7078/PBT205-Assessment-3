@@ -95,6 +95,48 @@ public sealed class ContactTracker()
             : [];
     }
 
+    /// <summary>
+    /// FR-05: builds the exposure alerts for a flag, one per distinct contact of the flagged person.
+    /// Returns false when the tracker has never seen that name, so the caller can log a warning
+    /// and send nothing. A known person with no contacts returns true and no alerts.
+    /// Names are matched ignoring case.
+    /// </summary>
+    /// <param name="infectedPerson">The flagged person's name as the tracker resolved it.</param>
+    public bool TryCreateAlerts(
+        InfectionFlag flag,
+        DateTimeOffset alertedAt,
+        out string infectedPerson,
+        out IReadOnlyList<ExposureAlert> alerts)
+    {
+        ArgumentNullException.ThrowIfNull(flag);
+
+        string? known = _assignedNames.Values
+            .FirstOrDefault(name => string.Equals(name, flag.Person?.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (known is null)
+        {
+            infectedPerson = flag.Person ?? string.Empty;
+            alerts = [];
+            return false;
+        }
+
+        infectedPerson = known;
+        alerts = ExposureAlerts.Build(flag, known, GetContacts(known), ClientIdFor, alertedAt);
+        return true;
+    }
+
+    /// <summary>The client id the tracker gave a resolved name, or null if the name is unknown.</summary>
+    public Guid? ClientIdFor(string person)
+    {
+        foreach ((Guid clientId, string name) in _assignedNames)
+        {
+            if (string.Equals(name, person, StringComparison.OrdinalIgnoreCase))
+            {
+                return clientId;
+            }
+        }
+        return null;
+    }
+
     private void RecordContact(string person, Contact contact)
     {
         if (!_contactHistory.TryGetValue(person, out var list))

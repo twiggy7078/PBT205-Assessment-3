@@ -21,3 +21,45 @@ public sealed record ContactQueryResponse(
     string Person,
     IReadOnlyList<Contact> Contacts,
     DateTimeOffset AnsweredAt);
+
+/// <summary>
+/// Contracts v2 (FR-04): marks a person as infected. Published by the flag command to the
+/// "infection" topic, routing key is the flagged person's resolved name.
+/// </summary>
+/// <param name="FlagId">New for every run of flag. Ties the alerts back to the flag that caused them.</param>
+/// <param name="Person">The resolved name shown by the tracker (for example "Jane-2").</param>
+/// <param name="FlaggedBy">Who ran the command, for the tracker's log. Free text, can be empty.</param>
+public sealed record InfectionFlag(Guid FlagId, string Person, string? FlaggedBy, DateTimeOffset FlaggedAt);
+
+/// <summary>
+/// Contracts v2 (FR-05): an exposure alert, published by the tracker to the "alert" topic.
+/// One per distinct contact of the infected person, per flag. The routing key is the alerted
+/// person's <see cref="ClientId"/> (see <see cref="AlertRouting.KeyFor"/>).
+/// </summary>
+/// <param name="Person">The resolved name of the person being alerted.</param>
+/// <param name="LastContactAt">When this person last met the infected person. X and Y are where.</param>
+/// <param name="ContactCount">How many times they met.</param>
+public sealed record ExposureAlert(
+    Guid AlertId,
+    Guid FlagId,
+    Guid ClientId,
+    string Person,
+    string InfectedPerson,
+    DateTimeOffset LastContactAt,
+    int X,
+    int Y,
+    int ContactCount,
+    DateTimeOffset AlertedAt);
+
+/// <summary>How alerts are routed on the "alert" topic.</summary>
+public static class AlertRouting
+{
+    /// <summary>Binding key that receives every alert (used by the tracing window).</summary>
+    public const string Everyone = "#";
+
+    /// <summary>
+    /// The routing key for alerts to one person app: its client id as a lowercase GUID with hyphens.
+    /// A person console binds with this key so it only gets its own alerts.
+    /// </summary>
+    public static string KeyFor(Guid clientId) => clientId.ToString("D");
+}

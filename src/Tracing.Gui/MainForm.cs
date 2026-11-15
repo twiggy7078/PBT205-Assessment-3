@@ -8,8 +8,9 @@ namespace Pbt205.Tracing.Gui;
 /// Task 3 final product. Shows the environment with everyone's current position, and looks up
 /// who a person has been in contact with.
 ///
-/// The window only reads the "position" topic and uses the "query" and "query-response" topics.
-/// The tracker still does all of the work: this window records nothing itself.
+/// The window reads the "position", "infection" and "alert" topics and uses the "query" and
+/// "query-response" topics. The tracker still does all of the work: this window records nothing
+/// itself. Alerts (FR-06) are listed as they arrive and exposed people are ringed on the board.
 /// </summary>
 public sealed class MainForm : Form
 {
@@ -23,6 +24,8 @@ public sealed class MainForm : Form
 
     private readonly BindingList<PersonRow> _peopleRows = [];
     private readonly BindingList<ContactRow> _contactRows = [];
+    private readonly BindingList<AlertRow> _alertRows = [];
+    private readonly DataGridView _alertsGrid = NewGrid();
     private readonly DataGridView _peopleGrid = NewGrid();
     private readonly DataGridView _contactsGrid = NewGrid();
 
@@ -50,6 +53,7 @@ public sealed class MainForm : Form
 
         _peopleGrid.DataSource = _peopleRows;
         _contactsGrid.DataSource = _contactRows;
+        _alertsGrid.DataSource = _alertRows;
 
         _boardSizeBox.ValueChanged += (_, _) => _board.BoardSize = (int)_boardSizeBox.Value;
         _connectButton.Click += async (_, _) => await ToggleConnectionAsync();
@@ -99,10 +103,11 @@ public sealed class MainForm : Form
 
     private Control BuildSidePanel()
     {
-        var side = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        side.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
+        var side = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        side.RowStyles.Add(new RowStyle(SizeType.Percent, 32));
         side.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        side.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
+        side.RowStyles.Add(new RowStyle(SizeType.Percent, 34));
+        side.RowStyles.Add(new RowStyle(SizeType.Percent, 34));
 
         var queryRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(2, 6, 2, 6) };
         queryRow.Controls.AddRange([NewLabel("Person:"), _queryBox, _queryButton]);
@@ -110,6 +115,7 @@ public sealed class MainForm : Form
         side.Controls.Add(NewPanel(_peopleGrid, "People seen (double-click to look up)"), 0, 0);
         side.Controls.Add(queryRow, 0, 1);
         side.Controls.Add(NewPanel(_contactsGrid, "Contacts, newest first"), 0, 2);
+        side.Controls.Add(NewPanel(_alertsGrid, "Exposure alerts, newest first (red ring = infected, orange = alerted)"), 0, 3);
         return side;
     }
 
@@ -156,6 +162,25 @@ public sealed class MainForm : Form
                 (response, _) =>
                 {
                     RunOnUiThread(() => ApplyQueryResponse(response));
+                    return Task.CompletedTask;
+                },
+                ex => RunOnUiThread(() => SetStatus(ex.Message)));
+
+            // FR-06: every flag and every alert, so the board can show who is infected and who was alerted.
+            await bus.SubscribeAsync<InfectionFlag>(
+                Topics.Infection, "#",
+                (flag, _) =>
+                {
+                    RunOnUiThread(() => ApplyInfection(flag));
+                    return Task.CompletedTask;
+                },
+                ex => RunOnUiThread(() => SetStatus(ex.Message)));
+
+            await bus.SubscribeAsync<ExposureAlert>(
+                Topics.Alert, AlertRouting.Everyone,
+                (alert, _) =>
+                {
+                    RunOnUiThread(() => ApplyAlert(alert));
                     return Task.CompletedTask;
                 },
                 ex => RunOnUiThread(() => SetStatus(ex.Message)));
@@ -278,6 +303,21 @@ public sealed class MainForm : Form
             : $"'{response.Person}' has been in contact {_contactRows.Count} time(s), newest first.");
     }
 
+    /// <summary>Rings the flagged person red. Always called on the UI thread.</summary>
+    private void ApplyInfection(InfectionFlag flag)
+    {
+        _board.MarkInfected(flag.Person);
+        SetStatus($"'{flag.Person}' was flagged as infected. Alerts from the tracker will appear below.");
+    }
+
+    /// <summary>Lists an alert as it arrives and rings the alerted person orange. Always called on the UI thread.</summary>
+    private void ApplyAlert(ExposureAlert alert)
+    {
+        _alertRows.Insert(0, new AlertRow(alert));
+        _board.MarkExposed(alert.ClientId);
+        SetStatus($"Alert: {alert.Person} was in contact with {alert.InfectedPerson} ({alert.ContactCount} time(s)).");
+    }
+
     private void RunOnUiThread(Action action)
     {
         if (!IsHandleCreated || IsDisposed)
@@ -352,4 +392,20 @@ public sealed class ContactRow(Contact contact)
     public string Where { get; } = string.Create(CultureInfo.InvariantCulture, $"({contact.X}, {contact.Y})");
 
     public string When { get; } = contact.MetAt.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+}
+
+/// <summary>One row in the alerts grid.</summary>
+public sealed class AlertRow(ExposureAlert alert)
+{
+    public string Person { get; } = alert.Person;
+
+    public string MetInfected { get; } = alert.InfectedPerson;
+
+    public int Contacts { get; } = alert.ContactCount;
+
+    public string LastContact { get; } = string.Create(
+        CultureInfo.InvariantCulture,
+        $"({alert.X}, {alert.Y}) {alert.LastContactAt.ToLocalTime():HH:mm:ss}");
+
+    public string Alerted { get; } = alert.AlertedAt.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
 }

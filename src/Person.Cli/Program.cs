@@ -62,6 +62,18 @@ try
 
     bus.StatusChanged += message => Console.WriteLine($"* {message}");
 
+    // FR-06: exposure alerts are routed by client id, so this console only gets its own.
+    await bus.SubscribeAsync<ExposureAlert>(
+        Topics.Alert,
+        AlertRouting.KeyFor(clientId),
+        (alert, _) =>
+        {
+            PrintAlert(alert);
+            return Task.CompletedTask;
+        },
+        ex => Console.Error.WriteLine($"ALERT ERROR: {ex.Message}"),
+        shutdown.Token).ConfigureAwait(false);
+
     // Spawn at a random location on the board
     int x = Random.Shared.Next(0, board.Size);
     int y = Random.Shared.Next(0, board.Size);
@@ -112,6 +124,24 @@ static async Task PublishPositionAsync(
     var message = new PositionMessage(clientId, personId, x, y, DateTimeOffset.UtcNow);
     await bus.PublishAsync(Topics.Position, personId, message, cancellationToken).ConfigureAwait(false);
     Console.WriteLine($"> [{message.MovedAt:HH:mm:ss.fff}] {personId} at [{x}, {y}]");
+}
+
+static void PrintAlert(ExposureAlert alert)
+{
+    // Console colours are shared by every thread, so print the whole alert in one go.
+    lock (Console.Out)
+    {
+        ConsoleColor previous = Console.ForegroundColor;
+        Console.ForegroundColor = ConsoleColor.Red;
+        Console.WriteLine();
+        Console.WriteLine($"!!! EXPOSURE ALERT [{alert.AlertedAt.ToLocalTime():HH:mm:ss}]");
+        Console.WriteLine($"!!! You ({alert.Person}) were in contact with {alert.InfectedPerson}, who has been flagged as infected.");
+        Console.WriteLine(
+            $"!!! Contacts: {alert.ContactCount}. Last contact at ({alert.X}, {alert.Y}) " +
+            $"at {alert.LastContactAt.ToLocalTime():HH:mm:ss}.");
+        Console.WriteLine();
+        Console.ForegroundColor = previous;
+    }
 }
 
 static bool TryParseArguments(

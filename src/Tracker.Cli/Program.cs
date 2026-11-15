@@ -117,7 +117,46 @@ try
         ex => Console.Error.WriteLine($"QUERY ERROR: {ex.Message}"),
         shutdown.Token);
 
-    Console.WriteLine($"* Tracker active. Waiting for positions and queries...");
+    // FR-05: when someone is flagged as infected, alert every distinct person in their contact history.
+    await bus.SubscribeAsync<InfectionFlag>(
+        Topics.Infection,
+        "#",
+        async (flag, ctx) =>
+        {
+            bool known;
+            string infectedPerson;
+            IReadOnlyList<ExposureAlert> alerts;
+            await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
+            try
+            {
+                known = tracker.TryCreateAlerts(flag, DateTimeOffset.UtcNow, out infectedPerson, out alerts);
+            }
+            finally
+            {
+                stateLock.Release();
+            }
+
+            string by = string.IsNullOrWhiteSpace(flag.FlaggedBy) ? string.Empty : $" by {flag.FlaggedBy}";
+            if (!known)
+            {
+                Console.WriteLine($"! WARNING: '{flag.Person}' was flagged{by} but the tracker does not know that name. No alerts sent.");
+                return;
+            }
+
+            Console.WriteLine($"! INFECTION: {infectedPerson} flagged{by}. Alerting {alerts.Count} contact(s).");
+            foreach (ExposureAlert alert in alerts)
+            {
+                await bus.PublishAsync(Topics.Alert, AlertRouting.KeyFor(alert.ClientId), alert, shutdown.Token)
+                    .ConfigureAwait(false);
+                Console.WriteLine(
+                    $"  ! ALERT: {alert.Person} met {infectedPerson} {alert.ContactCount} time(s), " +
+                    $"last at ({alert.X}, {alert.Y}) {alert.LastContactAt.ToLocalTime():HH:mm:ss}");
+            }
+        },
+        ex => Console.Error.WriteLine($"INFECTION ERROR: {ex.Message}"),
+        shutdown.Token);
+
+    Console.WriteLine($"* Tracker active. Waiting for positions, queries and infection flags...");
     Console.WriteLine("* Press Ctrl+C to stop.");
 
     await Task.Delay(Timeout.Infinite, shutdown.Token);
