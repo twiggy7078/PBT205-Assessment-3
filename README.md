@@ -33,6 +33,21 @@ Every project reuses `Pbt205.Messaging`. Before writing code for Tasks 2 or 3, r
    Usernames and passwords are case-sensitive. If these aren't set, the app asks for them when it starts.
    Never put passwords in the code or commit them to Git.
 
+### Local broker with Docker (no Tailscale needed)
+
+`docker-compose.yml` runs RabbitMQ 3.13 with the management page on this computer, using
+RabbitMQ's default `guest` / `guest` login. It is for development and for marking without access
+to the NAS.
+
+```powershell
+docker compose up -d --wait
+$env:PBT205_RABBITMQ_USER = "guest"; $env:PBT205_RABBITMQ_PASSWORD = "guest"
+dotnet run --project src\Tracker.Cli -- 5672
+```
+
+Use `5672` (or `localhost:5672`) as the endpoint in every app, and open http://localhost:15672 to
+see the exchanges and queues. `docker compose down` stops and removes it.
+
 ## Build and run
 
 ```powershell
@@ -177,6 +192,12 @@ The tracker prints each move, and a CONTACT line whenever two people land on the
 If two people start with the same name, the tracker renames the second to `Name-2`, and that is
 the name to use when looking them up.
 
+**Exposure alerts (FR-05, FR-06).** When someone is flagged as infected (the `infection` topic),
+the tracker sends one alert to each distinct person in their contact history, with how many times
+they met and where and when they last met. Each alert is routed by the alerted person's client
+id, so a person console only prints its own alerts, in red. The tracker logs every alert, and
+warns when the flagged name is unknown.
+
 #### Tracing window (final product)
 
 ```powershell
@@ -186,4 +207,5 @@ dotnet run --project src\Tracing.Gui
 Fill in the endpoint, your RabbitMQ login and the board size, then press Connect. The window draws
 everyone on the board as they move, lists who it has seen, and looks up a person's contacts. Type a
 name and press Find contacts, or double-click someone in the list. The tracker must be running for
-lookups to be answered. This project needs Windows, since it uses WinForms.
+lookups to be answered. This project needs Windows, since it uses WinForms. The window also lists
+every exposure alert as it arrives, rings the infected person red and each alerted person orange.

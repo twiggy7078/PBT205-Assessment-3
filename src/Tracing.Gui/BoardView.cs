@@ -19,7 +19,12 @@ public sealed class BoardView : Panel
     private const int MinimumCellForGrid = 8;
     private const int MinimumCellForLabels = 28;
 
+    public static readonly Color InfectedColour = Color.FromArgb(210, 35, 45);
+    public static readonly Color ExposedColour = Color.FromArgb(240, 140, 20);
+
     private readonly Dictionary<Guid, PersonMarker> _people = [];
+    private readonly HashSet<Guid> _exposed = [];
+    private readonly HashSet<string> _infected = new(StringComparer.OrdinalIgnoreCase);
     private int _boardSize = Board.DefaultSize;
 
     public BoardView()
@@ -60,7 +65,30 @@ public sealed class BoardView : Panel
     public void Clear()
     {
         _people.Clear();
+        _exposed.Clear();
+        _infected.Clear();
         Invalidate();
+    }
+
+    /// <summary>FR-06: rings a person orange after the tracker alerted them. Alerts carry the client id.</summary>
+    public void MarkExposed(Guid clientId)
+    {
+        if (_exposed.Add(clientId))
+        {
+            Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// Rings a person red once they are flagged. Flags carry the tracker's resolved name, so this
+    /// matches on name, ignoring case.
+    /// </summary>
+    public void MarkInfected(string person)
+    {
+        if (!string.IsNullOrWhiteSpace(person) && _infected.Add(person.Trim()))
+        {
+            Invalidate();
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -124,6 +152,17 @@ public sealed class BoardView : Panel
             using var outline = new Pen(Color.FromArgb(70, 70, 80));
             g.FillEllipse(fill, centreX - dotSize / 2, centreY - dotSize / 2, dotSize, dotSize);
             g.DrawEllipse(outline, centreX - dotSize / 2, centreY - dotSize / 2, dotSize, dotSize);
+
+            // Infected wins over exposed, since a flagged person may also have been alerted.
+            Color? ring = _infected.Contains(person.Person) ? InfectedColour
+                : _exposed.Contains(person.ClientId) ? ExposedColour
+                : null;
+            if (ring is Color ringColour)
+            {
+                float ringSize = dotSize + 6;
+                using var ringPen = new Pen(ringColour, 3f);
+                g.DrawEllipse(ringPen, centreX - ringSize / 2, centreY - ringSize / 2, ringSize, ringSize);
+            }
 
             if (cell >= MinimumCellForLabels)
             {
