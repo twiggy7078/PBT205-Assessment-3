@@ -18,9 +18,8 @@ public sealed class ContactTracker {
         DateTimeOffset movedAt,
         out string resolvedName,
         out IReadOnlyList<Contact> contactsMade) {
-        
-        AssignName(clientId, requestedPerson, out resolvedName);
-        
+        AssignName(clientId, requestedPerson, out resolvedName); // changed from original to new helper
+
         // reject any in the _removed list
         if (_removed.Contains(clientId)) {
             contactsMade = []; // needs to be set
@@ -29,7 +28,7 @@ public sealed class ContactTracker {
 
         var pos = (x, y);
         var contacts = new List<Contact>();
-        
+
         // check if person first exists
         if (_personPositions.TryGetValue(resolvedName, out var oldPos)) { // then check if staying still
             if (pos == oldPos) {
@@ -99,17 +98,9 @@ public sealed class ContactTracker {
         }
 
         infectedPerson = known;
-        alerts = ExposureAlerts.Build(flag, known, GetContacts(known), ClientIdFor, alertedAt);
+        alerts = ExposureAlerts.Build(flag, known, GetContacts(known),
+            name => TryGetClientIdFor(name, out var id) ? id : null, alertedAt);
         return true;
-    }
-
-    /// <summary>The client id the tracker gave a resolved name, or null if the name is unknown.</summary>
-    public Guid? ClientIdFor(string person) {
-        foreach (var (clientId, name) in _assignedNames)
-            if (string.Equals(name, person, StringComparison.OrdinalIgnoreCase))
-                return clientId;
-
-        return null;
     }
 
     #region PRESENCE METHODS
@@ -137,7 +128,8 @@ public sealed class ContactTracker {
         }
 
         // take them off their square, if they have one yet
-        if (_personPositions.Remove(person, out var position) && _gridOccupancy.TryGetValue(position, out var occupants)) {
+        if (_personPositions.Remove(person, out var position) &&
+            _gridOccupancy.TryGetValue(position, out var occupants)) {
             occupants.Remove(person);
             if (occupants.Count == 0) _gridOccupancy.Remove(position);
         }
@@ -151,16 +143,40 @@ public sealed class ContactTracker {
         var maxPast = now - maxAge;
         var list = new List<(Guid ClientId, string Person)>();
 
-        _lastSeen.Where(c => c.Value < maxPast).ToList().ForEach(c => {
+        _lastSeen.Where(c => c.Value <= maxPast).ToList().ForEach(c => {
             if (TryRemove(c.Key, out var name)) list.Add((c.Key, name)); // name comes straight from TryRemove
         });
-        
+
         return list;
     }
 
     #endregion
 
+    #region PUBLIC HELPERS
+
+    public bool IsGuidOnBoard(Guid id) => _assignedNames.TryGetValue(id, out var name) && // never joined
+                                          _personPositions.TryGetValue(name, out _); // pos not tracked
+
+    public bool IsPersonIdOnBoard(string personId) =>
+        TryGetClientIdFor(personId, out var clientId) && IsGuidOnBoard(clientId);
+    
+    public bool IsHeartbeatPresent(Guid clientId) => _lastSeen.ContainsKey(clientId);
+
+    #endregion
+
     #region PRIVATE HELPERS
+
+    /// <summary>The client id the tracker gave a resolved name for, or null if the name is unknown.</summary>
+    private bool TryGetClientIdFor(string person, out Guid guid) {
+        guid = Guid.Empty;
+        foreach (var (clientId, name) in _assignedNames)
+            if (string.Equals(name, person, StringComparison.OrdinalIgnoreCase)) {
+                guid = clientId;
+                return true;
+            }
+
+        return false;
+    }
 
     private void RecordContact(string person, Contact contact) {
         if (!_contactHistory.TryGetValue(person, out var list)) {
