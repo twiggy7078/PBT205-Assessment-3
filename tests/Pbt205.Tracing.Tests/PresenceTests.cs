@@ -81,4 +81,77 @@ public sealed class PresenceTests {
         Assert.Contains((_jacobo.id, "jacobo"),
             _tracker.RemoveExpired(T0.AddSeconds(6), TimeSpan.FromSeconds(6))); // still expired
     }
+
+    [Fact] // heartbeats every 2 s keep a slow mover (one move per 5 s) on the board
+    public void Slow_mover_with_heartbeats_is_never_expired() {
+        InitialisePerson(_jacobo, (1, 1), out var name);
+
+        for (var s = 1; s <= 30; s++) {
+            if (s % 2 == 0) _tracker.Touch(_jacobo.id, _jacobo.name, T0.AddSeconds(s)); // heartbeat
+            if (s % 5 == 0) Move(_jacobo.id, _jacobo.name, 1 + s / 5, 1, s); // slow move
+
+            Assert.Empty(_tracker.RemoveExpired(T0.AddSeconds(s), TimeSpan.FromSeconds(6)));
+        }
+
+        Assert.True(_tracker.IsPersonIdOnBoard(name));
+    }
+
+    [Fact] // removal takes you off the board, not out of the history
+    public void Contact_history_is_kept_after_removal() {
+        InitialisePerson(_jacobo, (1, 1), out var jacoboName);
+        InitialisePerson(_andrew, (1, 1), out var andrewName); // they meet
+
+        _tracker.TryRemove(_jacobo.id, out _);
+
+        var contact = Assert.Single(_tracker.GetContacts(jacoboName));
+        Assert.Equal(andrewName, contact.Person);
+        Assert.Single(_tracker.GetContacts(andrewName));
+    }
+
+    [Fact] // neither a second Left nor the expiry loop removes them again
+    public void Second_TryRemove_returns_false_and_no_later_expiry() {
+        InitialisePerson(_jacobo, (1, 1), out _);
+
+        Assert.True(_tracker.TryRemove(_jacobo.id, out _));
+        Assert.False(_tracker.TryRemove(_jacobo.id, out _));
+        Assert.Empty(_tracker.RemoveExpired(T0.AddSeconds(10), TimeSpan.FromSeconds(6)));
+    }
+
+    [Fact]
+    public void TryRemove_returns_false_for_unknown_client() {
+        Assert.False(_tracker.TryRemove(Guid.NewGuid(), out _));
+    }
+
+    [Fact] // a removed person who comes back is treated as a new Joined
+    public void Removed_person_rejoins_with_the_same_name_and_can_make_contacts() {
+        InitialisePerson(_jacobo, (1, 1), out var firstName);
+        _tracker.TryRemove(_jacobo.id, out _);
+
+        _tracker.Touch(_jacobo.id, _jacobo.name, T0.AddSeconds(10)); // heartbeats start again
+        Assert.True(_tracker.IsPresent(_jacobo.id));
+
+        InitialisePerson(_andrew, (2, 2), out var andrewName);
+        bool moved = _tracker.TryUpdatePosition(_jacobo.id, _jacobo.name, 2, 2, T0.AddSeconds(11),
+            out var resolved, out var contacts);
+
+        Assert.True(moved);
+        Assert.Equal(firstName, resolved);
+        var contact = Assert.Single(contacts);
+        Assert.Equal(andrewName, contact.Person);
+    }
+
+    [Fact] // a removed person can't create contacts by moving onto someone else's square
+    public void Removed_person_moving_onto_someones_square_makes_no_contact() {
+        InitialisePerson(_jacobo, (1, 1), out var jacoboName);
+        InitialisePerson(_andrew, (2, 2), out var andrewName);
+        _tracker.TryRemove(_jacobo.id, out _);
+
+        bool moved = _tracker.TryUpdatePosition(_jacobo.id, _jacobo.name, 2, 2, T0.AddSeconds(1),
+            out _, out var contacts);
+
+        Assert.False(moved);
+        Assert.Empty(contacts);
+        Assert.Empty(_tracker.GetContacts(andrewName));
+        Assert.Empty(_tracker.GetContacts(jacoboName));
+    }
 }
