@@ -6,8 +6,7 @@ using Pbt205.Tracing;
 Console.OutputEncoding = Encoding.UTF8;
 Console.InputEncoding = Encoding.UTF8;
 
-if (args.Any(a => a is "-h" or "--help" or "/?"))
-{
+if (args.Any(a => a is "-h" or "--help" or "/?")) {
     PrintUsage();
     return 0;
 }
@@ -19,24 +18,21 @@ if (!TryParseArguments(
         out string personId,
         out double movesPerSecond,
         out int boardSize,
-        out string? argumentError))
-{
+        out string? argumentError)) {
     Console.Error.WriteLine(argumentError);
     PrintUsage();
     return 1;
 }
 
 // Validate the endpoint format using BrokerEndpoint.TryParse
-if (!BrokerEndpoint.TryParse(endpointText, out BrokerEndpoint? endpoint, out string endpointError))
-{
+if (!BrokerEndpoint.TryParse(endpointText, out BrokerEndpoint? endpoint, out string endpointError)) {
     Console.Error.WriteLine(endpointError);
     return 1;
 }
 
 // Retrieve credentials and connect
 BrokerCredentials? credentials = BrokerCredentials.FromEnvironmentOrPrompt();
-if (credentials is null)
-{
+if (credentials is null) {
     Console.Error.WriteLine(
         $"No RabbitMQ login. Set {BrokerCredentials.UserVariable} and {BrokerCredentials.PasswordVariable}, " +
         "or run the app in a console so it can ask.");
@@ -46,14 +42,12 @@ if (credentials is null)
 var board = new Board(boardSize);
 var clientId = Guid.NewGuid();
 using var shutdown = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) =>
-{
+Console.CancelKeyPress += (_, e) => {
     e.Cancel = true;
     shutdown.Cancel();
 };
 
-try
-{
+try {
     await using MessageBus bus = await MessageBus.ConnectAsync(
         endpoint,
         credentials,
@@ -66,8 +60,7 @@ try
     await bus.SubscribeAsync<ExposureAlert>(
         Topics.Alert,
         AlertRouting.KeyFor(clientId),
-        (alert, _) =>
-        {
+        (alert, _) => {
             PrintAlert(alert);
             return Task.CompletedTask;
         },
@@ -81,36 +74,82 @@ try
     TimeSpan moveInterval = TimeSpan.FromSeconds(1.0 / movesPerSecond);
     using var timer = new PeriodicTimer(moveInterval);
 
-    Console.WriteLine($"* Person '{personId}' active on {board.Size}x{board.Size} board at {movesPerSecond:0.##} moves/sec.");
+    Console.WriteLine(
+        $"* Person '{personId}' active on {board.Size}x{board.Size} board at {movesPerSecond:0.##} moves/sec.");
     Console.WriteLine($"* Starting position: [{x}, {y}]. Press Ctrl+C to stop.");
+
+    // public joined message
+    await PublishPresence(bus, clientId, personId, board.Size, PresenceKind.Joined, shutdown.Token)
+        .ConfigureAwait(false);
 
     // Publish initial starting position
     await PublishPositionAsync(bus, clientId, personId, x, y, shutdown.Token).ConfigureAwait(false);
 
-    // Main simulation loop
-    while (!shutdown.IsCancellationRequested && await timer.WaitForNextTickAsync(shutdown.Token).ConfigureAwait(false))
-    {
-        // Random step in 8 directions (or stay)
-        int dx = Random.Shared.Next(-1, 2);
-        int dy = Random.Shared.Next(-1, 2);
+    // heartbeat loop
+    PeriodicTimer expiryTimer = new(TimeSpan.FromSeconds(2));
+    var heartbeatTask = Task.Run(async () => {
+        while (await expiryTimer.WaitForNextTickAsync(shutdown.Token).ConfigureAwait(false)) {
+            try {
+                await PublishPresence(bus, clientId, personId, board.Size, PresenceKind.Heartbeat, shutdown.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) {
+                Console.Error.WriteLine($"HEARTBEAT ERROR: {ex.Message}");
+            }
+        }
+    });
 
-        // Clamp inside board boundaries
-        (x, y) = board.Clamp(x + dx, y + dy);
+    // Main simulation loop - catches ctrl+c 
+    try {
+        while (await timer.WaitForNextTickAsync(shutdown.Token).ConfigureAwait(false)) {
+            // Random step in 8 directions (or stay)
+            int dx = Random.Shared.Next(-1, 2);
+            int dy = Random.Shared.Next(-1, 2);
 
-        await PublishPositionAsync(bus, clientId, personId, x, y, shutdown.Token).ConfigureAwait(false);
+            // Clamp inside board boundaries
+            (x, y) = board.Clamp(x + dx, y + dy);
+
+            await PublishPositionAsync(bus, clientId, personId, x, y, shutdown.Token).ConfigureAwait(false);
+        }
+    }
+    catch (OperationCanceledException) {
     }
 
-    return 0;
-}
-catch (OperationCanceledException)
-{
+    // Make sure no heartbeat can still be sent after Left
+    try {
+        await heartbeatTask.ConfigureAwait(false);
+    }
+    catch (OperationCanceledException) {
+    }
+
+    // shutdown.Token already cancelled 
+    using var leftCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    await PublishPresence(bus, clientId, personId, board.Size, PresenceKind.Left, leftCts.Token).ConfigureAwait(false);
+
     Console.WriteLine($"\n* Person '{personId}' stopped.");
     return 0;
 }
-catch (MessageBusException ex)
-{
+catch (OperationCanceledException) {
+    Console.WriteLine($"\n* Person '{personId}' stopped.");
+    return 0;
+}
+catch (MessageBusException ex) {
     Console.Error.WriteLine($"COMMS ERROR: {ex.Message}");
     return 2;
+}
+
+
+static async Task PublishPresence(
+    MessageBus bus,
+    Guid clientId,
+    string personId,
+    int boardSize,
+    PresenceKind kind,
+    CancellationToken cts
+) {
+    var message = new PresenceMessage(kind, clientId, personId, boardSize, Reason: null, DateTimeOffset.UtcNow);
+    await bus.PublishAsync(Topics.Presence, personId, message, cts).ConfigureAwait(false);
+    Console.WriteLine($"> [{message.SentAt:HH:mm:ss.fff}] {personId} SENT PRESENCE MESSAGE: {kind}");
 }
 
 static async Task PublishPositionAsync(
@@ -119,23 +158,21 @@ static async Task PublishPositionAsync(
     string personId,
     int x,
     int y,
-    CancellationToken cancellationToken)
-{
+    CancellationToken cancellationToken) {
     var message = new PositionMessage(clientId, personId, x, y, DateTimeOffset.UtcNow);
     await bus.PublishAsync(Topics.Position, personId, message, cancellationToken).ConfigureAwait(false);
     Console.WriteLine($"> [{message.MovedAt:HH:mm:ss.fff}] {personId} at [{x}, {y}]");
 }
 
-static void PrintAlert(ExposureAlert alert)
-{
+static void PrintAlert(ExposureAlert alert) {
     // Console colours are shared by every thread, so print the whole alert in one go.
-    lock (Console.Out)
-    {
+    lock (Console.Out) {
         ConsoleColor previous = Console.ForegroundColor;
         Console.ForegroundColor = ConsoleColor.Red;
         Console.WriteLine();
         Console.WriteLine($"!!! EXPOSURE ALERT [{alert.AlertedAt.ToLocalTime():HH:mm:ss}]");
-        Console.WriteLine($"!!! You ({alert.Person}) were in contact with {alert.InfectedPerson}, who has been flagged as infected.");
+        Console.WriteLine(
+            $"!!! You ({alert.Person}) were in contact with {alert.InfectedPerson}, who has been flagged as infected.");
         Console.WriteLine(
             $"!!! Contacts: {alert.ContactCount}. Last contact at ({alert.X}, {alert.Y}) " +
             $"at {alert.LastContactAt.ToLocalTime():HH:mm:ss}.");
@@ -150,8 +187,8 @@ static bool TryParseArguments(
     out string personId,
     out double movesPerSecond,
     out int boardSize,
-    [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? error)
-{
+    [System.Diagnostics.CodeAnalysis.NotNullWhen(false)]
+    out string? error) {
     endpoint = string.Empty;
     personId = string.Empty;
     movesPerSecond = 1.0;
@@ -160,33 +197,28 @@ static bool TryParseArguments(
 
     var positional = new List<string>();
 
-    for (var i = 0; i < args.Length; i++)
-    {
-        switch (args[i])
-        {
-            case "--moves-per-second" or "-m" when 
+    for (var i = 0; i < args.Length; i++) {
+        switch (args[i]) {
+            case "--moves-per-second" or "-m" when
                 i + 1 < args.Length &&
                 double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out movesPerSecond) &&
                 !(movesPerSecond <= 0):
-                    continue;
+                continue;
             case "--moves-per-second" or "-m":
                 error = $"Option '{args[i - 1]}' requires a positive movement rate (e.g. 1 or 0.5).";
                 return false;
-            case "--board-size" or "-b":
-            {
+            case "--board-size" or "-b": {
                 // validation includes assigning the board size
-                if (i + 1 >= args.Length || !int.TryParse(args[++i], out boardSize) || boardSize is <= 1 or > 1000)
-                {
-                    error = $"Option '{args[i - 1]}' requires a positive integer board size greater than 1 and less than or equal to 1000.";
+                if (i + 1 >= args.Length || !int.TryParse(args[++i], out boardSize) || boardSize is <= 1 or > 1000) {
+                    error =
+                        $"Option '{args[i - 1]}' requires a positive integer board size greater than 1 and less than or equal to 1000.";
                     return false;
                 }
 
                 break;
             }
-            default:
-            {
-                if (args[i].StartsWith('-'))
-                {
+            default: {
+                if (args[i].StartsWith('-')) {
                     error = $"Unknown option '{args[i]}'.";
                     return false;
                 }
@@ -198,8 +230,7 @@ static bool TryParseArguments(
         }
     }
 
-    if (positional.Count != 2)
-    {
+    if (positional.Count != 2) {
         error = "Expected an endpoint and a person identifier.";
         return false;
     }
@@ -210,23 +241,21 @@ static bool TryParseArguments(
     if (!string.IsNullOrWhiteSpace(personId)) return true;
     error = "Person identifier cannot be empty.";
     return false;
-
 }
 
-static void PrintUsage()
-{
+static void PrintUsage() {
     Console.WriteLine("""
 
-        Usage: person <endpoint> <person-id> [--moves-per-second <n>] [--board-size <size>]
+                      Usage: person <endpoint> <person-id> [--moves-per-second <n>] [--board-size <size>]
 
-          <endpoint>                 RabbitMQ endpoint: 5672, host:5672 or amqp://host:5672
-          <person-id>                Unique identifier for this person
-          --moves-per-second, -m     Move rate in Hz (default: 1)
-          --board-size, -b           Board dimension NxN (default: 10)
+                        <endpoint>                 RabbitMQ endpoint: 5672, host:5672 or amqp://host:5672
+                        <person-id>                Unique identifier for this person
+                        --moves-per-second, -m     Move rate in Hz (default: 1)
+                        --board-size, -b           Board dimension NxN (default: 10)
 
-        RabbitMQ login: set PBT205_RABBITMQ_USER and PBT205_RABBITMQ_PASSWORD,
-        or the app will ask for them.
+                      RabbitMQ login: set PBT205_RABBITMQ_USER and PBT205_RABBITMQ_PASSWORD,
+                      or the app will ask for them.
 
-        Example: person 5672 Alice --moves-per-second 2 --board-size 10
-        """);
+                      Example: person 5672 Alice --moves-per-second 2 --board-size 10
+                      """);
 }
