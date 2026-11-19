@@ -10,31 +10,27 @@ using Pbt205.Tracing;
 Console.OutputEncoding = Encoding.UTF8;
 Console.InputEncoding = Encoding.UTF8;
 
-if (args.Any(a => a is "-h" or "--help" or "/?"))
-{
+if (args.Any(a => a is "-h" or "--help" or "/?")) {
     PrintUsage();
     return 0;
 }
 
 // Parse and validate arguments
-if (!TryParseArguments(args, out string endpointText, out string? argumentError))
-{
+if (!TryParseArguments(args, out string endpointText, out string? argumentError)) {
     Console.Error.WriteLine(argumentError);
     PrintUsage();
     return 1;
 }
 
 // Validate the endpoint format using BrokerEndpoint.TryParse
-if (!BrokerEndpoint.TryParse(endpointText, out BrokerEndpoint? endpoint, out string endpointError))
-{
+if (!BrokerEndpoint.TryParse(endpointText, out BrokerEndpoint? endpoint, out string endpointError)) {
     Console.Error.WriteLine(endpointError);
     return 1;
 }
 
 // Retrieve credentials and connect
 BrokerCredentials? credentials = BrokerCredentials.FromEnvironmentOrPrompt();
-if (credentials is null)
-{
+if (credentials is null) {
     Console.Error.WriteLine(
         $"No RabbitMQ login. Set {BrokerCredentials.UserVariable} and {BrokerCredentials.PasswordVariable}, " +
         "or run the app in a console so it can ask.");
@@ -45,38 +41,34 @@ var tracker = new ContactTracker();
 var stateLock = new SemaphoreSlim(1, 1);
 
 using var shutdown = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) =>
-{
+Console.CancelKeyPress += (_, e) => {
     e.Cancel = true;
     shutdown.Cancel();
 };
 
-try
-{
+try {
     await using MessageBus bus = await MessageBus.ConnectAsync(endpoint, credentials, "tracker", shutdown.Token);
     bus.StatusChanged += message => Console.WriteLine($"* {message}");
 
-    // sSubscribe to position updates from all connections
+    #region SUBSCRIPTIONS
+
+    // Subscribe to position updates from all connections
     await bus.SubscribeAsync<PositionMessage>(
         Topics.Position,
         "#",
-        async (posMsg, ctx) =>
-        {
+        async (posMsg, ctx) => {
             await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
-            try
-            {
+            try {
                 // try to update position
-                if (tracker.TryUpdatePosition(posMsg.ClientId, posMsg.Person, posMsg.X, posMsg.Y, posMsg.MovedAt, out var resolvedName, out var contactsMade))
-                { // only update if they did move
+                if (tracker.TryUpdatePosition(posMsg.ClientId, posMsg.Person, posMsg.X, posMsg.Y, posMsg.MovedAt,
+                        out var resolvedName, out var contactsMade)) { // only update if they did move
                     Console.WriteLine($"> POSITION: {resolvedName} at [{posMsg.X}, {posMsg.Y}]");
-                    foreach (var c in contactsMade)
-                    {
+                    foreach (var c in contactsMade) {
                         Console.WriteLine($"  > CONTACT: {resolvedName} met {c.Person} at ({c.X}, {c.Y})");
                     }
                 }
             }
-            finally
-            {
+            finally {
                 stateLock.Release();
             }
         },
@@ -87,16 +79,13 @@ try
     await bus.SubscribeAsync<ContactQuery>(
         Topics.Query,
         "#",
-        async (query, ctx) =>
-        {
+        async (query, ctx) => {
             IReadOnlyList<Contact> contacts;
             await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
-            try
-            {
+            try {
                 contacts = tracker.GetContacts(query.Person);
             }
-            finally
-            {
+            finally {
                 stateLock.Release();
             }
 
@@ -117,35 +106,81 @@ try
         ex => Console.Error.WriteLine($"QUERY ERROR: {ex.Message}"),
         shutdown.Token);
 
+    // subscribe to any presence messages
+    await bus.SubscribeAsync<PresenceMessage>(
+        Topics.Presence,
+        "#",
+        async (flag, ctx) => {
+            (bool left, string? name) leftState = (false, null); // for use outside state lock
+
+            await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
+            try {
+                switch (flag.Kind) {
+                    case PresenceKind.Heartbeat or PresenceKind.Joined:
+                        tracker.Touch(flag.ClientId, flag.Person, DateTimeOffset.UtcNow);
+                        break;
+                    case PresenceKind.Left:
+                        leftState.left = tracker.TryRemove(flag.ClientId, out leftState.name);
+                        break;
+                    case PresenceKind.Removed:
+                        // ignored - don't need to react the above message
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException();
+                }
+            }
+            finally {
+                stateLock.Release();
+            }
+
+            if (leftState.left) {
+                // make new removed message for others to subscribe to
+                var message = new PresenceMessage(
+                    PresenceKind.Removed, // ignore this kind below
+                    flag.ClientId,
+                    leftState.name!,
+                    flag.BoardSize,
+                    RemovalReason.Left,
+                    DateTimeOffset.UtcNow
+                );
+
+                await bus.PublishAsync(
+                    Topics.Presence,
+                    ctx.RoutingKey,
+                    message,
+                    shutdown.Token).ConfigureAwait(false);
+
+                Console.WriteLine($"* REMOVED: '{leftState.name!}'.");
+            }
+        },
+        ex => Console.Error.WriteLine($"PRESENCE ERROR: {ex.Message}"),
+        shutdown.Token);
+
     // FR-05: when someone is flagged as infected, alert every distinct person in their contact history.
     await bus.SubscribeAsync<InfectionFlag>(
         Topics.Infection,
         "#",
-        async (flag, ctx) =>
-        {
+        async (flag, ctx) => {
             bool known;
             string infectedPerson;
             IReadOnlyList<ExposureAlert> alerts;
             await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
-            try
-            {
+            try {
                 known = tracker.TryCreateAlerts(flag, DateTimeOffset.UtcNow, out infectedPerson, out alerts);
             }
-            finally
-            {
+            finally {
                 stateLock.Release();
             }
 
             string by = string.IsNullOrWhiteSpace(flag.FlaggedBy) ? string.Empty : $" by {flag.FlaggedBy}";
-            if (!known)
-            {
-                Console.WriteLine($"! WARNING: '{flag.Person}' was flagged{by} but the tracker does not know that name. No alerts sent.");
+            if (!known) {
+                Console.WriteLine(
+                    $"! WARNING: '{flag.Person}' was flagged{by} but the tracker does not know that name. No alerts sent.");
                 return;
             }
 
             Console.WriteLine($"! INFECTION: {infectedPerson} flagged{by}. Alerting {alerts.Count} contact(s).");
-            foreach (ExposureAlert alert in alerts)
-            {
+            foreach (ExposureAlert alert in alerts) {
                 await bus.PublishAsync(Topics.Alert, AlertRouting.KeyFor(alert.ClientId), alert, shutdown.Token)
                     .ConfigureAwait(false);
                 Console.WriteLine(
@@ -156,44 +191,73 @@ try
         ex => Console.Error.WriteLine($"INFECTION ERROR: {ex.Message}"),
         shutdown.Token);
 
+    #endregion
+
+    PeriodicTimer expiryTimer = new(TimeSpan.FromSeconds(1));
+    _ = Task.Run(async () => {
+        while (await expiryTimer.WaitForNextTickAsync(shutdown.Token).ConfigureAwait(false)) {
+            IReadOnlyList<(Guid ClientId, string Person)> expired;
+            await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
+            try {
+                expired = tracker.RemoveExpired(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(6));
+            }
+            finally {
+                stateLock.Release();
+            }
+
+            foreach (var (clientId, person) in expired) {
+                try {
+                    var removed = new PresenceMessage(
+                        PresenceKind.Removed, clientId, person,
+                        BoardSize: 0, // "unknown" until task 2 stores it
+                        RemovalReason.Expired, DateTimeOffset.UtcNow);
+
+                    await bus.PublishAsync(Topics.Presence, person, removed, shutdown.Token).ConfigureAwait(false);
+                    Console.WriteLine($"* REMOVED: {person} (expired, no heartbeat for 6s)");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) {
+                    // e.g. connection down: log it and keep the loop alive
+                    Console.Error.WriteLine($"EXPIRY ERROR: {ex.Message}");
+                }
+            }
+        }
+    });
+
     Console.WriteLine($"* Tracker active. Waiting for positions, queries and infection flags...");
     Console.WriteLine("* Press Ctrl+C to stop.");
 
     await Task.Delay(Timeout.Infinite, shutdown.Token);
     return 0;
 }
-catch (OperationCanceledException)
-{
+catch (OperationCanceledException) {
     Console.WriteLine("* Tracker stopped.");
     return 0;
 }
-catch (MessageBusException ex)
-{
+catch (MessageBusException ex) {
     Console.Error.WriteLine(ex.Message);
     return 2;
 }
+
 static bool TryParseArguments(
     string[] args,
     out string endpointText,
-    [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? error)
-{
+    [System.Diagnostics.CodeAnalysis.NotNullWhen(false)]
+    out string? error) {
     endpointText = string.Empty;
     error = null;
 
     var positional = new List<string>();
 
-    foreach (var arg in args)
-    {
-        if (arg.StartsWith('-'))
-        {
+    foreach (var arg in args) {
+        if (arg.StartsWith('-')) {
             error = $"Unknown flags '{arg}'. Tracker does not support any flags.";
             return false;
         }
+
         positional.Add(arg);
     }
 
-    if (positional.Count != 1)
-    {
+    if (positional.Count != 1) {
         error = "Expected exactly one middleware endpoint argument.";
         return false;
     }
@@ -202,8 +266,7 @@ static bool TryParseArguments(
     return true;
 }
 
-static void PrintUsage()
-{
+static void PrintUsage() {
     Console.WriteLine("""
 
                       Usage: tracker <endpoint>
