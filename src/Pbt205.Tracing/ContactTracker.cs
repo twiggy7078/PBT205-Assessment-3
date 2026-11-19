@@ -25,6 +25,9 @@ public sealed class ContactTracker {
             contactsMade = []; // needs to be set
             return false;
         }
+        
+        // client never before seen should implicitly join
+        _lastSeen.TryAdd(clientId, movedAt);
 
         var pos = (x, y);
         var contacts = new List<Contact>();
@@ -160,7 +163,7 @@ public sealed class ContactTracker {
     public bool IsPersonIdOnBoard(string personId) =>
         TryGetClientIdFor(personId, out var clientId) && IsGuidOnBoard(clientId);
     
-    public bool IsHeartbeatPresent(Guid clientId) => _lastSeen.ContainsKey(clientId);
+    public bool IsPresent(Guid clientId) => _lastSeen.ContainsKey(clientId);
 
     #endregion
 
