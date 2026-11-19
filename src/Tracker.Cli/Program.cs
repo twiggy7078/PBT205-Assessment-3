@@ -50,7 +50,9 @@ try {
     await using MessageBus bus = await MessageBus.ConnectAsync(endpoint, credentials, "tracker", shutdown.Token);
     bus.StatusChanged += message => Console.WriteLine($"* {message}");
 
-    // sSubscribe to position updates from all connections
+    #region SUBSCRIPTIONS
+
+    // Subscribe to position updates from all connections
     await bus.SubscribeAsync<PositionMessage>(
         Topics.Position,
         "#",
@@ -104,7 +106,7 @@ try {
         ex => Console.Error.WriteLine($"QUERY ERROR: {ex.Message}"),
         shutdown.Token);
 
-
+    // subscribe to any presence messages
     await bus.SubscribeAsync<PresenceMessage>(
         Topics.Presence,
         "#",
@@ -147,11 +149,9 @@ try {
                     ctx.RoutingKey,
                     message,
                     shutdown.Token).ConfigureAwait(false);
-                
+
                 Console.WriteLine($"* REMOVED: '{leftState.name!}'.");
             }
-
-            
         },
         ex => Console.Error.WriteLine($"PRESENCE ERROR: {ex.Message}"),
         shutdown.Token);
@@ -190,6 +190,38 @@ try {
         },
         ex => Console.Error.WriteLine($"INFECTION ERROR: {ex.Message}"),
         shutdown.Token);
+
+    #endregion
+
+    PeriodicTimer expiryTimer = new(TimeSpan.FromSeconds(1));
+    _ = Task.Run(async () => {
+        while (await expiryTimer.WaitForNextTickAsync(shutdown.Token).ConfigureAwait(false)) {
+            IReadOnlyList<(Guid ClientId, string Person)> expired;
+            await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
+            try {
+                expired = tracker.RemoveExpired(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(6));
+            }
+            finally {
+                stateLock.Release();
+            }
+
+            foreach (var (clientId, person) in expired) {
+                try {
+                    var removed = new PresenceMessage(
+                        PresenceKind.Removed, clientId, person,
+                        BoardSize: 0, // "unknown" until task 2 stores it
+                        RemovalReason.Expired, DateTimeOffset.UtcNow);
+
+                    await bus.PublishAsync(Topics.Presence, person, removed, shutdown.Token).ConfigureAwait(false);
+                    Console.WriteLine($"* REMOVED: {person} (expired, no heartbeat for 6s)");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) {
+                    // e.g. connection down: log it and keep the loop alive
+                    Console.Error.WriteLine($"EXPIRY ERROR: {ex.Message}");
+                }
+            }
+        }
+    });
 
     Console.WriteLine($"* Tracker active. Waiting for positions, queries and infection flags...");
     Console.WriteLine("* Press Ctrl+C to stop.");
