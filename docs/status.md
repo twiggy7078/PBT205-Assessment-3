@@ -1,3 +1,24 @@
+# Assessment 3 status
+
+Updated 24 November 2026 by Angelo. Current inspection is based on `angelo/testing-and-query` at `996f410`, plus the local testing work prepared for commit.
+
+| Area | Current evidence | Remaining work |
+|---|---|---|
+| FR-07 board-size warning | Implemented; PR #4 conflicts resolved in `996f410`; seven unit tests | Teammate review, merge and repeat live mismatch check |
+| TR-03 automated testing | 18 tracker regression tests adapted to the current API; Sprint 1 warnings-as-errors build succeeded; 96/96 solution tests passed | Commit tests and CI; verify the GitHub Actions run after pushing |
+| FR-01 to FR-03 presence | Person/tracker implementation and eleven presence tests are present | Live validation; GUI removal handler missing; strict expiry timing must be measured |
+| Query | Source review confirms correlation filtering and a 15-second timeout; October live results retained below | Repeat A3 concurrency, duplicate-name, empty-history and timeout checks |
+| FR-04 flag command | No Flag.Cli project in this checkout | Jane to deliver; manual infection publishing is interim only |
+| FR-08 / TR-06 | No JSON history persistence or durable/manual-ack tracker consumer found | Jacobo to implement or group to record an agreed scope change |
+| Acceptance and performance | Current integrated TC-01 to TC-08 and ten-person performance checks not yet recorded | Angelo coordinates execution and captures actual results |
+| Report and demo | Angelo owns quality results, risks/constraints, reflection input, individual reflection and feature/code demo | Write from evidence; group review and recording still needed |
+
+Details, commands, readiness and open issues: `docs/a3-integration-tests.md`.
+
+## Historical Assessment 1 status
+
+The material below is retained as an October record. Its implementation status, ownership and platform statements do not describe the current Assessment 3 work; use the current section above and the A3 task split.
+
 # Where we are
 
 Last updated: 7 October 2026. Update this file when you finish something.
