@@ -16,7 +16,7 @@ public sealed record SubscriptionOptions
     /// arrives while the app is down, or while it is still being handled when the app stops, is
     /// delivered again on the next start.
     /// </summary>
-    /// <param name="queueName">The queue's name, for example "tracker.position". Must not be empty.</param>
+    /// <param name="queueName">The queue's name, for example "pbt205.tracker.position.v2". Must not be empty.</param>
     public static SubscriptionOptions Durable(string queueName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(queueName);

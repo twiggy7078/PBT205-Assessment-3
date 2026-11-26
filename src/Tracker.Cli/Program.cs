@@ -1,6 +1,6 @@
 // Task 3: tracks positions and answers contact queries.
 //
-// Usage: tracker <endpoint> [--history <path>]
+// Usage: tracker <endpoint> [--history <path>] [--queue-prefix <name>]
 //
 // FR-08, TR-06: contact history (and the names given to client ids) is saved to a JSON file after
 // every change and loaded on start. Positions and infection flags come from durable named queues
@@ -20,14 +20,14 @@ if (args.Any(a => a is "-h" or "--help" or "/?")) {
 }
 
 // Parse and validate arguments
-if (!TryParseArguments(args, out string endpointText, out string historyPath, out string? argumentError)) {
+if (!TrackerArguments.TryParse(args, out TrackerArguments? options, out string? argumentError)) {
     Console.Error.WriteLine(argumentError);
     PrintUsage();
     return 1;
 }
 
 // Validate the endpoint format using BrokerEndpoint.TryParse
-if (!BrokerEndpoint.TryParse(endpointText, out BrokerEndpoint? endpoint, out string endpointError)) {
+if (!BrokerEndpoint.TryParse(options.Endpoint, out BrokerEndpoint? endpoint, out string endpointError)) {
     Console.Error.WriteLine(endpointError);
     return 1;
 }
@@ -46,7 +46,7 @@ var boardSizes = new BoardSizeMonitor();
 var stateLock = new SemaphoreSlim(1, 1);
 
 // FR-08: load the saved contact history. Nobody is put back on the board: people re-join through presence.
-var historyStore = new ContactHistoryStore(historyPath);
+var historyStore = new ContactHistoryStore(options.HistoryPath);
 try {
     HistoryLoadResult loaded = historyStore.Load();
     if (loaded.Warning is not null) Console.WriteLine($"! WARNING: {loaded.Warning}");
@@ -121,7 +121,7 @@ try {
             }
         },
         ex => Console.Error.WriteLine($"POSITION ERROR: {ex.Message}"),
-        SubscriptionOptions.Durable(TrackerQueues.Position),
+        SubscriptionOptions.Durable(options.PositionQueue),
         shutdown.Token);
 
     // also subscribe to query requests
@@ -239,7 +239,7 @@ try {
             }
         },
         ex => Console.Error.WriteLine($"INFECTION ERROR: {ex.Message}"),
-        SubscriptionOptions.Durable(TrackerQueues.Infection), // TR-06: a flag sent while the tracker is down waits
+        SubscriptionOptions.Durable(options.InfectionQueue), // TR-06: a flag sent while the tracker is down waits
         shutdown.Token);
 
     #endregion
@@ -274,6 +274,7 @@ try {
         }
     });
 
+    Console.WriteLine($"* Queues: {options.PositionQueue}, {options.InfectionQueue}");
     Console.WriteLine($"* Tracker active. Waiting for positions, queries and infection flags...");
     Console.WriteLine("* Press Ctrl+C to stop.");
 
@@ -284,73 +285,30 @@ catch (OperationCanceledException) {
     Console.WriteLine("* Tracker stopped.");
     return 0;
 }
+catch (QueueConflictException ex) {
+    // Someone else's queue has our name. Say what to do in one line; never touch their queue.
+    Console.Error.WriteLine(TrackerQueues.DescribeConflict(ex));
+    return 2;
+}
 catch (MessageBusException ex) {
     Console.Error.WriteLine(ex.Message);
     return 2;
 }
 
-static bool TryParseArguments(
-    string[] args,
-    out string endpointText,
-    out string historyPath,
-    [System.Diagnostics.CodeAnalysis.NotNullWhen(false)]
-    out string? error) {
-    endpointText = string.Empty;
-    historyPath = ContactHistoryStore.DefaultFileName;
-    error = null;
-
-    var positional = new List<string>();
-
-    for (var i = 0; i < args.Length; i++) {
-        var arg = args[i];
-        if (arg is "--history") {
-            if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1])) {
-                error = "--history needs a file path, for example --history tracker-history.json.";
-                return false;
-            }
-
-            historyPath = args[++i];
-            continue;
-        }
-
-        if (arg.StartsWith("--history=", StringComparison.Ordinal)) {
-            historyPath = arg["--history=".Length..];
-            if (string.IsNullOrWhiteSpace(historyPath)) {
-                error = "--history needs a file path, for example --history tracker-history.json.";
-                return false;
-            }
-
-            continue;
-        }
-
-        if (arg.StartsWith('-')) {
-            error = $"Unknown flag '{arg}'. The only flag is --history <path>.";
-            return false;
-        }
-
-        positional.Add(arg);
-    }
-
-    if (positional.Count != 1) {
-        error = "Expected exactly one middleware endpoint argument.";
-        return false;
-    }
-
-    endpointText = positional[0];
-    return true;
-}
-
 static void PrintUsage() {
-    Console.WriteLine("""
+    Console.WriteLine($"""
 
-                      Usage: tracker <endpoint> [--history <path>]
+                      Usage: tracker <endpoint> [--history <path>] [--queue-prefix <name>]
 
-                        <endpoint>          RabbitMQ endpoint: 5672, host:5672 or amqp://host:5672
-                        --history <path>    Contact history file, kept across restarts (FR-08).
-                                            Default: tracker-history.json in the current folder.
+                        <endpoint>              RabbitMQ endpoint: 5672, host:5672 or amqp://host:5672
+                        --history <path>        Contact history file, kept across restarts (FR-08).
+                                                Default: tracker-history.json in the current folder.
+                        --queue-prefix <name>   Names the tracker's durable queues (TR-06):
+                                                <name>.position.v2 and <name>.infection.v2.
+                                                Default: {TrackerQueues.DefaultPrefix}
 
-                      Run only one tracker at a time: it reads positions and flags from the
-                      shared durable queues tracker.position and tracker.infection (TR-06).
+                      Run only one tracker per queue prefix: it reads positions and flags from
+                      the durable queues {TrackerQueues.Position} and {TrackerQueues.Infection}.
 
                       RabbitMQ login: set PBT205_RABBITMQ_USER and PBT205_RABBITMQ_PASSWORD,
                       or the app will ask for them.

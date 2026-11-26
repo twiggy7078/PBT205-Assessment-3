@@ -251,8 +251,28 @@ tracker is stopped (`TrackerQueues` in `TracingMessages.cs`, `SubscriptionOption
 
 | Queue | Bound to | Binding key |
 |---|---|---|
-| `tracker.position` | `position` | `#` |
-| `tracker.infection` | `infection` | `#` |
+| `pbt205.tracker.position.v2` | `position` | `#` |
+| `pbt205.tracker.infection.v2` | `infection` | `#` |
+
+**Queue names.** The names are `<prefix>.position.v2` and `<prefix>.infection.v2`, with the prefix
+`pbt205.tracker` by default. They are prefixed and versioned because the brokers are shared: the
+team broker already had a queue called `tracker.position` (the first name we used), made by
+something outside this repository with a 15 second `x-message-ttl`, so our declare was refused.
+`tracker <endpoint> --queue-prefix <name>` picks another prefix (letters, digits, `.`, `-` and
+`_`; not starting with `amq.`), for example to run a test tracker alongside the demo one.
+
+**A queue that already exists with other settings.** RabbitMQ refuses to declare a queue whose
+name is taken by one with different settings (`406 PRECONDITION_FAILED`, which also closes that
+channel), or that another connection holds exclusively (`405 RESOURCE_LOCKED`). `MessageBus`
+turns either into a `QueueConflictException` (a `MessageBusException`) naming the queue and the
+setting that differs. The tracker prints it as one line and exits with code 2, for example:
+
+```
+Tracker can't start: RabbitMQ already has a queue named 'tracker.position' with different settings: the existing queue has x-message-ttl '15000', this app declares none. Another app owns that queue. Run it with --queue-prefix <name> to use other queues, or ask whoever owns 'tracker.position' about it.
+```
+
+The tracker never deletes, purges or changes a queue it did not make, and does not fall back to a
+private queue (that would silently lose TR-06).
 
 * A message is acknowledged only after the tracker has handled it and saved the history.
 * A message that is not valid JSON for its type is logged and rejected without requeue, so a
@@ -260,7 +280,7 @@ tracker is stopped (`TrackerQueues` in `TracingMessages.cs`, `SubscriptionOption
   stopping) is requeued once, and rejected if it fails again.
 * `query` and `presence` stay on private temporary queues: an old query or heartbeat is no use
   after a restart.
-* **Only one tracker may run at a time.** A second tracker would share these queues, and each
+* **Only one tracker may run per queue prefix.** A second tracker would share these queues, and each
   would see only some of the positions and flags.
 
 **Contact history file (FR-08).** The tracker saves its history to a JSON file after every change
@@ -300,7 +320,11 @@ Limitations:
   recorded with their real `movedAt` time. A person who is not still heartbeating is shown briefly
   and then expired within about a second, because their last-seen time is that old `movedAt`.
 * The queues have no length limit: if the tracker stays stopped while people keep moving, positions
-  pile up on the broker. Delete `tracker.position` in the management page to clear it.
+  pile up on the broker. To clear them, purge or delete `pbt205.tracker.position.v2` (or your
+  prefix's queue) in the management page. Only ever touch the queues with our prefix.
+* A queue left over from an earlier name (for example `tracker.position`/`tracker.infection` on a
+  local broker you ran the first version against) is no longer read. If it is yours, delete it so
+  it doesn't collect messages; on the shared broker, leave `tracker.position` alone, as it isn't ours.
 * A failed save is logged (`HISTORY ERROR`) and the message is still acknowledged. The change stays
   in memory and the next successful save writes it, but a crash before then loses it.
 
@@ -314,3 +338,4 @@ Limitations:
 | `boardSize` added to `PositionMessage`; tracker warns on a mismatch | FR-07 | person, tracker, window |
 | The version 1 "board size is a convention" note replaced | FR-07 | report 3 limitation now closed |
 | Tracker reads `position` and `infection` from durable queues with manual acks, and saves its contact history to a JSON file | FR-08, TR-06 | tracker only (no message changes) |
+| Tracker queues renamed to `pbt205.tracker.*.v2` (`--queue-prefix` to change), and a clash with an existing queue is a one-line error | TR-06 | tracker only |
