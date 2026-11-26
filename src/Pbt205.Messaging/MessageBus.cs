@@ -16,6 +16,8 @@ public sealed record MessageContext(string Topic, string RoutingKey, DateTimeOff
 /// * Publishing sends JSON to the exchange with a routing key (room name, stock symbol, ...).
 /// * Subscribing creates a private, server-named queue for this app only and binds it to the exchange,
 ///   so every subscriber gets its own copy of each message (fan-out), rather than competing for them.
+/// * TR-06: a subscriber can opt in to a named durable queue with manual acknowledgements instead
+///   (<see cref="SubscriptionOptions.Durable"/>). Only the tracker does.
 /// </summary>
 public sealed class MessageBus : IAsyncDisposable
 {
@@ -137,28 +139,55 @@ public sealed class MessageBus : IAsyncDisposable
     /// ("*" matches one word, "#" matches everything). Dispose the result to stop.
     /// Messages that cannot be read as <typeparamref name="T"/>, and exceptions thrown by the handler,
     /// are passed to <paramref name="onError"/> instead of stopping the subscription.
+    /// Uses a private auto-delete queue with automatic acknowledgements (<see cref="SubscriptionOptions.Private"/>).
+    /// </summary>
+    public Task<IAsyncDisposable> SubscribeAsync<T>(
+        string topic,
+        string bindingKey,
+        Func<T, MessageContext, Task> handler,
+        Action<Exception>? onError = null,
+        CancellationToken cancellationToken = default) =>
+        SubscribeAsync(topic, bindingKey, handler, onError, SubscriptionOptions.Private, cancellationToken);
+
+    /// <summary>
+    /// As the other overload, but <paramref name="options"/> chooses the queue. TR-06 uses
+    /// <see cref="SubscriptionOptions.Durable"/> for a named durable queue with manual acknowledgements.
     /// </summary>
     public async Task<IAsyncDisposable> SubscribeAsync<T>(
         string topic,
         string bindingKey,
         Func<T, MessageContext, Task> handler,
-        Action<Exception>? onError = null,
+        Action<Exception>? onError,
+        SubscriptionOptions options,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(options);
 
         IChannel channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         try
         {
             await DeclareTopicAsync(channel, topic, cancellationToken).ConfigureAwait(false);
 
-            // Empty name = RabbitMQ picks a unique name. Exclusive + auto-delete = removed when this app disconnects.
-            QueueDeclareOk queue = await channel.QueueDeclareAsync(
-                queue: string.Empty, durable: false, exclusive: true, autoDelete: true,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            QueueDeclareOk queue = options.IsDurable
+                // Named + durable + not exclusive + not auto-delete = kept while this app is stopped,
+                // so messages published in the meantime wait for it.
+                ? await channel.QueueDeclareAsync(
+                    queue: options.QueueName!, durable: true, exclusive: false, autoDelete: false,
+                    cancellationToken: cancellationToken).ConfigureAwait(false)
+                // Empty name = RabbitMQ picks a unique name. Exclusive + auto-delete = removed when this app disconnects.
+                : await channel.QueueDeclareAsync(
+                    queue: string.Empty, durable: false, exclusive: true, autoDelete: true,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
 
             await channel.QueueBindAsync(queue.QueueName, topic, bindingKey, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
+
+            if (options.ManualAck)
+            {
+                await channel.BasicQosAsync(0, options.PrefetchCount, global: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += async (_, delivery) =>
@@ -173,6 +202,8 @@ public sealed class MessageBus : IAsyncDisposable
                 {
                     onError?.Invoke(new MessageBusException(
                         $"Ignored an unreadable message on '{topic}' ({delivery.RoutingKey}): {ex.Message}", ex));
+                    // Reject without requeue, so a poison message can't loop.
+                    await SettleAsync(channel, delivery, options, ack: false, requeue: false, onError).ConfigureAwait(false);
                     return;
                 }
 
@@ -184,11 +215,17 @@ public sealed class MessageBus : IAsyncDisposable
                 catch (Exception ex)
                 {
                     onError?.Invoke(ex);
+                    // Requeue once (for example the app was stopping), reject if it fails again.
+                    await SettleAsync(channel, delivery, options, ack: false, requeue: !delivery.Redelivered, onError)
+                        .ConfigureAwait(false);
+                    return;
                 }
+
+                await SettleAsync(channel, delivery, options, ack: true, requeue: false, onError).ConfigureAwait(false);
             };
 
             string consumerTag = await channel.BasicConsumeAsync(
-                queue.QueueName, autoAck: true, consumer, cancellationToken).ConfigureAwait(false);
+                queue.QueueName, autoAck: !options.ManualAck, consumer, cancellationToken).ConfigureAwait(false);
 
             var subscription = new Subscription(this, channel, consumerTag);
             lock (_subscriptions)
@@ -233,6 +270,35 @@ public sealed class MessageBus : IAsyncDisposable
         }
         await _connection.DisposeAsync().ConfigureAwait(false);
         _publishLock.Dispose();
+    }
+
+    /// <summary>Acks or nacks a delivery when the subscription uses manual acknowledgements. Does nothing otherwise.</summary>
+    private static async Task SettleAsync(
+        IChannel channel, BasicDeliverEventArgs delivery, SubscriptionOptions options, bool ack, bool requeue,
+        Action<Exception>? onError)
+    {
+        if (!options.ManualAck)
+        {
+            return;
+        }
+
+        try
+        {
+            if (ack)
+            {
+                await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false).ConfigureAwait(false);
+            }
+            else
+            {
+                await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Channel closed (connection lost or app stopping). The broker redelivers unacked messages itself.
+            onError?.Invoke(new MessageBusException(
+                $"Could not {(ack ? "acknowledge" : "reject")} a message on '{delivery.Exchange}': {ex.Message}", ex));
+        }
     }
 
     private static Task DeclareTopicAsync(IChannel channel, string topic, CancellationToken cancellationToken) =>

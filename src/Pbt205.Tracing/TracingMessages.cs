@@ -108,3 +108,13 @@ public static class AlertRouting {
         return clientId.ToString("D");
     }
 }
+
+/// <summary>
+///     TR-06: the tracker's durable named queues. They are kept while the tracker is stopped, so
+///     positions and flags sent meanwhile wait for it. Non-exclusive, so only one tracker may run at a
+///     time: a second one would share the queues and each would see only some of the messages.
+/// </summary>
+public static class TrackerQueues {
+    public const string Position = "tracker.position";
+    public const string Infection = "tracker.infection";
+}

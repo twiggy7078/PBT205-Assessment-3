@@ -238,12 +238,71 @@ distinct person** in the infected person's contact history, however many times t
 * A version 1 message without `boardSize` reads as `0`, meaning unknown. The tracker does not warn
   on `0`, so a mixed run still works.
 
-### Queues
+### Persistence (FR-08, TR-06)
 
-The exchanges, publish path and JSON settings are unchanged from version 1. TR-06 moves the
-tracker to durable named queues with manual acknowledgements so it does not lose messages. That is
-a change inside `MessageBus` and the tracker (Jacobo), not to these contracts: publishers do not
-change, and other apps keep their own temporary queues.
+The exchanges, publish path and JSON settings are unchanged from version 1. Persistence is a
+change inside `MessageBus` and the tracker, not to the messages: publishers do not change, and
+every other app keeps its own private, auto-delete, auto-acknowledged queue.
+
+**Durable queues with manual acknowledgements (TR-06).** The tracker reads two topics from named
+queues that are durable, not exclusive and not auto-delete, so they stay on the broker while the
+tracker is stopped (`TrackerQueues` in `TracingMessages.cs`, `SubscriptionOptions.Durable` in
+`Pbt205.Messaging`):
+
+| Queue | Bound to | Binding key |
+|---|---|---|
+| `tracker.position` | `position` | `#` |
+| `tracker.infection` | `infection` | `#` |
+
+* A message is acknowledged only after the tracker has handled it and saved the history.
+* A message that is not valid JSON for its type is logged and rejected without requeue, so a
+  poison message cannot loop. A message whose handling throws (for example the tracker is
+  stopping) is requeued once, and rejected if it fails again.
+* `query` and `presence` stay on private temporary queues: an old query or heartbeat is no use
+  after a restart.
+* **Only one tracker may run at a time.** A second tracker would share these queues, and each
+  would see only some of the positions and flags.
+
+**Contact history file (FR-08).** The tracker saves its history to a JSON file after every change
+(a new contact, or a new client id given a name), written to `<file>.tmp` and then moved over the
+old file, so a crash mid-save leaves the old file whole. It loads the file on start and logs how
+many contact records it loaded. The default is `tracker-history.json` in the folder the tracker
+runs in; `tracker <endpoint> --history <path>` chooses another.
+
+```json
+{
+  "version": 1,
+  "savedAt": "2026-11-26T04:01:00+00:00",
+  "people": [ { "clientId": "3b1e...", "person": "jane" }, { "clientId": "9f20...", "person": "andrew" } ],
+  "contacts": {
+    "jane":   [ { "person": "andrew", "x": 1, "y": 1, "metAt": "2026-11-26T04:00:01+00:00" } ],
+    "andrew": [ { "person": "jane",   "x": 1, "y": 1, "metAt": "2026-11-26T04:00:01+00:00" } ]
+  }
+}
+```
+
+* **Restored:** every contact (newest first, for both people, as before) and the name given to
+  each client id. So after a restart a query for someone still returns their contacts, a flag still
+  alerts their contacts by `clientId`, a returning client keeps its name (`Jane-2`), and a new
+  `Jane` is still renamed.
+* **Not restored:** who is on the board and where, last-seen times, and board size warnings.
+  People re-join through `presence` (and their next position) as these contracts already say.
+* **Missing file:** a first run. The tracker starts empty.
+* **Unreadable file** (not JSON, or an unknown `version`): renamed to `<file>.bad`, a warning is
+  logged and the tracker starts empty. A file it cannot open at all (for example no permission)
+  stops the tracker, so it never overwrites history it could not read.
+
+Limitations:
+
+* Publishers send non-persistent messages, so queued positions and flags survive a tracker restart
+  but not a broker restart. The history file is what survives both.
+* Positions that queued while the tracker was down are replayed on start. Contacts in them are
+  recorded with their real `movedAt` time. A person who is not still heartbeating is shown briefly
+  and then expired within about a second, because their last-seen time is that old `movedAt`.
+* The queues have no length limit: if the tracker stays stopped while people keep moving, positions
+  pile up on the broker. Delete `tracker.position` in the management page to clear it.
+* A failed save is logged (`HISTORY ERROR`) and the message is still acknowledged. The change stays
+  in memory and the next successful save writes it, but a crash before then loses it.
 
 ## Changes in version 2
 
@@ -254,3 +313,4 @@ change, and other apps keep their own temporary queues.
 | New `alert` topic, keyed by the alerted person's `clientId` | FR-05, FR-06 | tracker, person, window |
 | `boardSize` added to `PositionMessage`; tracker warns on a mismatch | FR-07 | person, tracker, window |
 | The version 1 "board size is a convention" note replaced | FR-07 | report 3 limitation now closed |
+| Tracker reads `position` and `infection` from durable queues with manual acks, and saves its contact history to a JSON file | FR-08, TR-06 | tracker only (no message changes) |
