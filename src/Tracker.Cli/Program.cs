@@ -38,6 +38,7 @@ if (credentials is null) {
 }
 
 var tracker = new ContactTracker();
+var boardSizes = new BoardSizeMonitor();
 var stateLock = new SemaphoreSlim(1, 1);
 
 using var shutdown = new CancellationTokenSource();
@@ -66,6 +67,16 @@ try {
                     foreach (var c in contactsMade) {
                         Console.WriteLine($"  > CONTACT: {resolvedName} met {c.Person} at ({c.X}, {c.Y})");
                     }
+                }
+
+                string? warning = boardSizes.Check(
+                    posMsg.ClientId,
+                    resolvedName,
+                    posMsg.BoardSize);
+
+                if (warning is not null)
+                {
+                    Console.WriteLine($"! WARNING: {warning}");
                 }
             }
             finally {
