@@ -235,7 +235,9 @@ flag 100.74.122.113:5672 Jane-2 --by andrew
 Use the name the tracker shows (`Jane-2`, not `Jane`); case does not matter. `--by` is optional
 and defaults to your login name. The command does not wait for a reply, so check the tracker
 console: it prints `! INFECTION` and one `! ALERT` line per contact, or a warning if it does not
-know the name.
+know the name. Each of those lines ends with the first 8 characters of the flag id that `flag`
+printed (`[flag 5dd68d47]`), and a query line ends with the id `query` printed (`[query 1a2b3c4d]`),
+so you can match the consoles and tell a repeated message from two separate ones.
 
 #### Tracing window (final product)
 

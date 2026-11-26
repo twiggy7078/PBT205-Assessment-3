@@ -150,7 +150,9 @@ try {
                 response,
                 shutdown.Token).ConfigureAwait(false);
 
-            Console.WriteLine($"* Query for '{query.Person}' answered with {contacts.Count} contact(s).");
+            Console.WriteLine(
+                $"* Query for '{query.Person}' answered with {contacts.Count} contact(s). " +
+                $"[query {LogIds.Short(query.CorrelationId)}]{LogIds.RedeliveredSuffix(ctx.Redelivered)}");
         },
         ex => Console.Error.WriteLine($"QUERY ERROR: {ex.Message}"),
         shutdown.Token);
@@ -223,19 +225,23 @@ try {
             }
 
             string by = string.IsNullOrWhiteSpace(flag.FlaggedBy) ? string.Empty : $" by {flag.FlaggedBy}";
+            string flagTag = $"[flag {LogIds.Short(flag.FlagId)}]";
+            string redelivered = LogIds.RedeliveredSuffix(ctx.Redelivered);
             if (!known) {
                 Console.WriteLine(
-                    $"! WARNING: '{flag.Person}' was flagged{by} but the tracker does not know that name. No alerts sent.");
+                    $"! WARNING: '{flag.Person}' was flagged{by} but the tracker does not know that name. " +
+                    $"No alerts sent. {flagTag}{redelivered}");
                 return;
             }
 
-            Console.WriteLine($"! INFECTION: {infectedPerson} flagged{by}. Alerting {alerts.Count} contact(s).");
+            Console.WriteLine(
+                $"! INFECTION: {infectedPerson} flagged{by}. Alerting {alerts.Count} contact(s). {flagTag}{redelivered}");
             foreach (ExposureAlert alert in alerts) {
                 await bus.PublishAsync(Topics.Alert, AlertRouting.KeyFor(alert.ClientId), alert, shutdown.Token)
                     .ConfigureAwait(false);
                 Console.WriteLine(
                     $"  ! ALERT: {alert.Person} met {infectedPerson} {alert.ContactCount} time(s), " +
-                    $"last at ({alert.X}, {alert.Y}) {alert.LastContactAt.ToLocalTime():HH:mm:ss}");
+                    $"last at ({alert.X}, {alert.Y}) {alert.LastContactAt.ToLocalTime():HH:mm:ss} {flagTag}");
             }
         },
         ex => Console.Error.WriteLine($"INFECTION ERROR: {ex.Message}"),

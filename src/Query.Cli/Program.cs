@@ -81,7 +81,7 @@ var query = new ContactQuery(
 
 await bus.PublishAsync(Topics.Query, personId, query);
 
-Console.WriteLine($"Waiting for contacts for '{personId}'...");
+Console.WriteLine($"Waiting for contacts for '{personId}'... (query {LogIds.Short(correlationId)})");
 
 ContactQueryResponse result;
 

@@ -6,7 +6,7 @@ using RabbitMQ.Client.Exceptions;
 namespace Pbt205.Messaging;
 
 /// <summary>Details about a received message that are not part of its JSON body.</summary>
-public sealed record MessageContext(string Topic, string RoutingKey, DateTimeOffset ReceivedAt);
+public sealed record MessageContext(string Topic, string RoutingKey, DateTimeOffset ReceivedAt, bool Redelivered = false);
 
 /// <summary>
 /// A thin wrapper over one RabbitMQ connection that every prototype app uses.
@@ -205,7 +205,7 @@ public sealed class MessageBus : IAsyncDisposable
 
                 try
                 {
-                    await handler(message, new MessageContext(topic, delivery.RoutingKey, DateTimeOffset.Now))
+                    await handler(message, new MessageContext(topic, delivery.RoutingKey, DateTimeOffset.Now, delivery.Redelivered))
                         .ConfigureAwait(false);
                 }
                 catch (Exception ex)
