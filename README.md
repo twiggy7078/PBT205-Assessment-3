@@ -204,9 +204,19 @@ dotnet run --project src\Tracker.Cli -- 100.74.122.113:5672 --history C:\pbt205\
 ```
 
 A file it can't read is renamed to `.bad` and the tracker starts empty with a warning. Positions
-and flags come from the durable queues `tracker.position` and `tracker.infection`, acknowledged
-only once handled and saved, so ones sent while the tracker is restarting wait for it. **Run only
-one tracker at a time**, or the two would split those queues between them. See
+and flags come from the durable queues `pbt205.tracker.position.v2` and
+`pbt205.tracker.infection.v2`, acknowledged only once handled and saved, so ones sent while the
+tracker is restarting wait for it. **Run only one tracker per queue prefix**, or the two would
+split those queues between them. `--queue-prefix <name>` gives a tracker its own queues
+(`<name>.position.v2`, `<name>.infection.v2`), for example for a test run next to the demo:
+
+```powershell
+dotnet run --project src\Tracker.Cli -- 100.74.122.113:5672 --queue-prefix pbt205.test --history C:\pbt205\test-history.json
+```
+
+If a queue with that name already exists on the broker with different settings, the tracker
+prints one line naming the queue and the setting and exits with code 2. It never changes or
+deletes someone else's queue: pick another `--queue-prefix`, or ask whoever owns it. See
 [Persistence](docs/message-contracts.md#persistence-fr-08-tr-06) in the contracts.
 
 **Exposure alerts (FR-05, FR-06).** When someone is flagged as infected (the `infection` topic),

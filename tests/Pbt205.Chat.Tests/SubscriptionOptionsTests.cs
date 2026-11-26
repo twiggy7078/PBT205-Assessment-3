@@ -18,9 +18,9 @@ public class SubscriptionOptionsTests
     [Fact]
     public void DurableIsNamedWithManualAcks()
     {
-        SubscriptionOptions options = SubscriptionOptions.Durable("tracker.position");
+        SubscriptionOptions options = SubscriptionOptions.Durable("pbt205.tracker.position.v2");
 
-        Assert.Equal("tracker.position", options.QueueName);
+        Assert.Equal("pbt205.tracker.position.v2", options.QueueName);
         Assert.True(options.IsDurable);
         Assert.True(options.ManualAck);
         Assert.True(options.PrefetchCount > 0);

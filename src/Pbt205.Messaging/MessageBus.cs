@@ -170,11 +170,7 @@ public sealed class MessageBus : IAsyncDisposable
             await DeclareTopicAsync(channel, topic, cancellationToken).ConfigureAwait(false);
 
             QueueDeclareOk queue = options.IsDurable
-                // Named + durable + not exclusive + not auto-delete = kept while this app is stopped,
-                // so messages published in the meantime wait for it.
-                ? await channel.QueueDeclareAsync(
-                    queue: options.QueueName!, durable: true, exclusive: false, autoDelete: false,
-                    cancellationToken: cancellationToken).ConfigureAwait(false)
+                ? await DeclareDurableQueueAsync(channel, options.QueueName!, cancellationToken).ConfigureAwait(false)
                 // Empty name = RabbitMQ picks a unique name. Exclusive + auto-delete = removed when this app disconnects.
                 : await channel.QueueDeclareAsync(
                     queue: string.Empty, durable: false, exclusive: true, autoDelete: true,
@@ -236,8 +232,33 @@ public sealed class MessageBus : IAsyncDisposable
         }
         catch
         {
-            await channel.DisposeAsync().ConfigureAwait(false);
+            // After a 405/406 the broker has already closed this channel; SafeCloseAsync copes with that.
+            await SafeCloseAsync(channel).ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Named + durable + not exclusive + not auto-delete = kept while this app is stopped, so messages
+    /// published in the meantime wait for it. If a queue of that name already exists with other
+    /// settings, the broker refuses (406) and closes the channel. That queue belongs to someone else,
+    /// so this never changes, deletes or works around it (no fallback to a private queue): it throws
+    /// <see cref="QueueConflictException"/> for the app to report. The connection stays open, and the
+    /// publish channel and every other subscription have channels of their own, so they are unaffected.
+    /// </summary>
+    private static async Task<QueueDeclareOk> DeclareDurableQueueAsync(
+        IChannel channel, string queueName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await channel.QueueDeclareAsync(
+                queue: queueName, durable: true, exclusive: false, autoDelete: false,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationInterruptedException ex) when (ex.ShutdownReason is { ReplyCode: 405 or 406 })
+        {
+            throw QueueConflictException.FromBrokerReply(
+                queueName, ex.ShutdownReason.ReplyCode, ex.ShutdownReason.ReplyText, ex);
         }
     }
 

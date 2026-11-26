@@ -1,3 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
+using Pbt205.Messaging;
+
 namespace Pbt205.Tracing;
 
 /// <summary>
@@ -113,8 +116,60 @@ public static class AlertRouting {
 ///     TR-06: the tracker's durable named queues. They are kept while the tracker is stopped, so
 ///     positions and flags sent meanwhile wait for it. Non-exclusive, so only one tracker may run at a
 ///     time: a second one would share the queues and each would see only some of the messages.
+///     The names are <c>&lt;prefix&gt;.position.v2</c> and <c>&lt;prefix&gt;.infection.v2</c>. The
+///     project prefix and version suffix keep them clear of queues other groups make on a shared
+///     broker (one there already had the plain name <c>tracker.position</c>, with other settings).
+///     <c>tracker --queue-prefix &lt;name&gt;</c> picks another prefix.
 /// </summary>
 public static class TrackerQueues {
-    public const string Position = "tracker.position";
-    public const string Infection = "tracker.infection";
+    public const string DefaultPrefix = "pbt205.tracker";
+    public const string Version = "v2";
+    public const string Position = DefaultPrefix + ".position." + Version;
+    public const string Infection = DefaultPrefix + ".infection." + Version;
+
+    /// <summary>Longest prefix allowed. RabbitMQ queue names are at most 255 bytes.</summary>
+    public const int MaxPrefixLength = 200;
+
+    public static string PositionFor(string prefix) {
+        return $"{prefix}.position.{Version}";
+    }
+
+    public static string InfectionFor(string prefix) {
+        return $"{prefix}.infection.{Version}";
+    }
+
+    /// <summary>
+    ///     A prefix may use letters, digits, '.', '-' and '_', must not start or end with '.', and must
+    ///     not start with "amq." (RabbitMQ reserves those names).
+    /// </summary>
+    public static bool IsValidPrefix(string? prefix, [NotNullWhen(false)] out string? error) {
+        error = null;
+        if (string.IsNullOrWhiteSpace(prefix)) {
+            error = "--queue-prefix needs a name, for example --queue-prefix pbt205.andrew.";
+        }
+        else if (prefix.Length > MaxPrefixLength) {
+            error = $"--queue-prefix is too long ({prefix.Length} characters, at most {MaxPrefixLength}).";
+        }
+        else if (!prefix.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')) {
+            error = $"--queue-prefix '{prefix}' may only use letters, digits, '.', '-' and '_'.";
+        }
+        else if (prefix.StartsWith('.') || prefix.EndsWith('.')) {
+            error = $"--queue-prefix '{prefix}' must not start or end with '.'.";
+        }
+        else if (prefix.StartsWith("amq.", StringComparison.OrdinalIgnoreCase)) {
+            error = $"--queue-prefix '{prefix}' must not start with 'amq.': RabbitMQ reserves those names.";
+        }
+
+        return error is null;
+    }
+
+    /// <summary>
+    ///     The tracker's one-line error for a queue it could not declare: what is wrong, and what to do.
+    ///     It never offers to delete or change the queue, which belongs to someone else.
+    /// </summary>
+    public static string DescribeConflict(QueueConflictException conflict) {
+        ArgumentNullException.ThrowIfNull(conflict);
+        return $"Tracker can't start: {conflict.Message} " +
+               $"Run it with --queue-prefix <name> to use other queues, or ask whoever owns '{conflict.QueueName}' about it.";
+    }
 }
