@@ -6,3 +6,8 @@ obj/
 .idea/
 .vscode/
 TestResults/
+
+# FR-08: the tracker's contact history file (and a corrupt one it moved aside)
+tracker-history.json
+tracker-history.json.bad
+tracker-history.json.tmp

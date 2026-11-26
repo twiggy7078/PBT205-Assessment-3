@@ -193,6 +193,22 @@ The tracker prints each move, and a CONTACT line whenever two people land on the
 If two people start with the same name, the tracker renames the second to `Name-2`, and that is
 the name to use when looking them up.
 
+**History survives a restart (FR-08, TR-06).** The tracker saves its contact history, and the
+name it gave each client, to `tracker-history.json` in the folder it runs in, after every change.
+On start it loads that file and prints how many contact records it loaded, so queries and alerts
+still work for people from before the restart. Who is on the board is not restored: people come
+back through their heartbeats. Use `--history <path>` to keep the file somewhere else:
+
+```powershell
+dotnet run --project src\Tracker.Cli -- 100.74.122.113:5672 --history C:\pbt205\tracker-history.json
+```
+
+A file it can't read is renamed to `.bad` and the tracker starts empty with a warning. Positions
+and flags come from the durable queues `tracker.position` and `tracker.infection`, acknowledged
+only once handled and saved, so ones sent while the tracker is restarting wait for it. **Run only
+one tracker at a time**, or the two would split those queues between them. See
+[Persistence](docs/message-contracts.md#persistence-fr-08-tr-06) in the contracts.
+
 **Exposure alerts (FR-05, FR-06).** When someone is flagged as infected (the `infection` topic),
 the tracker sends one alert to each distinct person in their contact history, with how many times
 they met and where and when they last met. Each alert is routed by the alerted person's client

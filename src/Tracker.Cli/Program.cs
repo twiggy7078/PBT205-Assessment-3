@@ -1,6 +1,10 @@
 // Task 3: tracks positions and answers contact queries.
 //
-// Usage: tracker <endpoint>
+// Usage: tracker <endpoint> [--history <path>]
+//
+// FR-08, TR-06: contact history (and the names given to client ids) is saved to a JSON file after
+// every change and loaded on start. Positions and infection flags come from durable named queues
+// with manual acknowledgements, so ones sent while the tracker is restarting are not lost.
 
 using System.Text;
 using Pbt205.Messaging;
@@ -16,7 +20,7 @@ if (args.Any(a => a is "-h" or "--help" or "/?")) {
 }
 
 // Parse and validate arguments
-if (!TryParseArguments(args, out string endpointText, out string? argumentError)) {
+if (!TryParseArguments(args, out string endpointText, out string historyPath, out string? argumentError)) {
     Console.Error.WriteLine(argumentError);
     PrintUsage();
     return 1;
@@ -41,6 +45,36 @@ var tracker = new ContactTracker();
 var boardSizes = new BoardSizeMonitor();
 var stateLock = new SemaphoreSlim(1, 1);
 
+// FR-08: load the saved contact history. Nobody is put back on the board: people re-join through presence.
+var historyStore = new ContactHistoryStore(historyPath);
+try {
+    HistoryLoadResult loaded = historyStore.Load();
+    if (loaded.Warning is not null) Console.WriteLine($"! WARNING: {loaded.Warning}");
+    if (loaded.Snapshot is not null) tracker.RestoreHistory(loaded.Snapshot);
+
+    var (people, records) = tracker.HistoryCounts;
+    if (loaded.Snapshot is null && loaded.Warning is null)
+        Console.WriteLine($"* History file: {historyStore.Path} (none yet, starting empty).");
+    else if (loaded.Snapshot is not null)
+        Console.WriteLine($"* Loaded history from {historyStore.Path}: {records} contact record(s) for {people} person(s), " +
+          $"{tracker.KnownNameCount} known name(s), saved {loaded.Snapshot.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}.");
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+    Console.Error.WriteLine($"Could not open the history file {historyStore.Path}: {ex.Message}");
+    return 1;
+}
+
+// Called inside stateLock after anything that may have changed the history. A failed save is logged,
+// not thrown: the change is still in memory and the next successful save writes it.
+void SaveHistory() {
+    try {
+        historyStore.SaveIfChanged(tracker, DateTimeOffset.UtcNow);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+        Console.Error.WriteLine($"HISTORY ERROR: could not save {historyStore.Path}: {ex.Message}");
+    }
+}
+
 using var shutdown = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => {
     e.Cancel = true;
@@ -53,7 +87,8 @@ try {
 
     #region SUBSCRIPTIONS
 
-    // Subscribe to position updates from all connections
+    // Subscribe to position updates from all connections.
+    // TR-06: durable named queue, acknowledged only after the move is handled and the history saved.
     await bus.SubscribeAsync<PositionMessage>(
         Topics.Position,
         "#",
@@ -78,12 +113,15 @@ try {
                 {
                     Console.WriteLine($"! WARNING: {warning}");
                 }
+
+                SaveHistory();
             }
             finally {
                 stateLock.Release();
             }
         },
         ex => Console.Error.WriteLine($"POSITION ERROR: {ex.Message}"),
+        SubscriptionOptions.Durable(TrackerQueues.Position),
         shutdown.Token);
 
     // also subscribe to query requests
@@ -129,6 +167,7 @@ try {
                 switch (flag.Kind) {
                     case PresenceKind.Heartbeat or PresenceKind.Joined:
                         tracker.Touch(flag.ClientId, flag.Person, DateTimeOffset.UtcNow);
+                        SaveHistory(); // a first Joined gives a client id its name
                         break;
                     case PresenceKind.Left:
                         leftState.left = tracker.TryRemove(flag.ClientId, out leftState.name);
@@ -200,6 +239,7 @@ try {
             }
         },
         ex => Console.Error.WriteLine($"INFECTION ERROR: {ex.Message}"),
+        SubscriptionOptions.Durable(TrackerQueues.Infection), // TR-06: a flag sent while the tracker is down waits
         shutdown.Token);
 
     #endregion
@@ -252,16 +292,39 @@ catch (MessageBusException ex) {
 static bool TryParseArguments(
     string[] args,
     out string endpointText,
+    out string historyPath,
     [System.Diagnostics.CodeAnalysis.NotNullWhen(false)]
     out string? error) {
     endpointText = string.Empty;
+    historyPath = ContactHistoryStore.DefaultFileName;
     error = null;
 
     var positional = new List<string>();
 
-    foreach (var arg in args) {
+    for (var i = 0; i < args.Length; i++) {
+        var arg = args[i];
+        if (arg is "--history") {
+            if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1])) {
+                error = "--history needs a file path, for example --history tracker-history.json.";
+                return false;
+            }
+
+            historyPath = args[++i];
+            continue;
+        }
+
+        if (arg.StartsWith("--history=", StringComparison.Ordinal)) {
+            historyPath = arg["--history=".Length..];
+            if (string.IsNullOrWhiteSpace(historyPath)) {
+                error = "--history needs a file path, for example --history tracker-history.json.";
+                return false;
+            }
+
+            continue;
+        }
+
         if (arg.StartsWith('-')) {
-            error = $"Unknown flags '{arg}'. Tracker does not support any flags.";
+            error = $"Unknown flag '{arg}'. The only flag is --history <path>.";
             return false;
         }
 
@@ -280,9 +343,14 @@ static bool TryParseArguments(
 static void PrintUsage() {
     Console.WriteLine("""
 
-                      Usage: tracker <endpoint>
+                      Usage: tracker <endpoint> [--history <path>]
 
                         <endpoint>          RabbitMQ endpoint: 5672, host:5672 or amqp://host:5672
+                        --history <path>    Contact history file, kept across restarts (FR-08).
+                                            Default: tracker-history.json in the current folder.
+
+                      Run only one tracker at a time: it reads positions and flags from the
+                      shared durable queues tracker.position and tracker.infection (TR-06).
 
                       RabbitMQ login: set PBT205_RABBITMQ_USER and PBT205_RABBITMQ_PASSWORD,
                       or the app will ask for them.

@@ -155,6 +155,61 @@ public sealed class ContactTracker {
 
     #endregion
 
+    #region PERSISTENCE (FR-08, TR-06)
+
+    /// <summary>
+    ///     Goes up by one whenever something that is saved changes: a new contact, or a new client id
+    ///     given a name. The tracker saves when it differs from the revision it last saved.
+    /// </summary>
+    public long HistoryRevision { get; private set; }
+
+    /// <summary>
+    ///     A copy of what survives a restart: the names given to client ids (so queries, alerts and
+    ///     renaming keep working for people no longer on the board) and every contact.
+    ///     Who is on the board, and where, is not included.
+    /// </summary>
+    public ContactHistorySnapshot ExportHistory(DateTimeOffset savedAt) {
+        var people = _assignedNames
+            .Select(p => new KnownPerson(p.Key, p.Value))
+            .OrderBy(p => p.Person, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var contacts = _contactHistory.ToDictionary(
+            p => p.Key,
+            p => (IReadOnlyList<Contact>)p.Value.OrderByDescending(c => c.MetAt).ToList(),
+            StringComparer.OrdinalIgnoreCase);
+        return new ContactHistorySnapshot(ContactHistorySnapshot.CurrentVersion, savedAt, people, contacts);
+    }
+
+    /// <summary>
+    ///     Loads a saved history into a tracker that has not been used yet. Nobody is put on the board:
+    ///     people re-join through presence. Entries with a missing name are skipped.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The tracker already has names or contacts.</exception>
+    public void RestoreHistory(ContactHistorySnapshot snapshot) {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (_assignedNames.Count > 0 || _contactHistory.Count > 0)
+            throw new InvalidOperationException("History can only be restored into a new tracker.");
+
+        foreach (var known in snapshot.People ?? [])
+            if (known is not null && !string.IsNullOrWhiteSpace(known.Person))
+                _assignedNames[known.ClientId] = known.Person;
+
+        foreach (var (person, contacts) in snapshot.Contacts ?? new Dictionary<string, IReadOnlyList<Contact>>()) {
+            if (string.IsNullOrWhiteSpace(person)) continue;
+            foreach (var contact in contacts ?? [])
+                if (contact is not null && !string.IsNullOrWhiteSpace(contact.Person))
+                    AddToHistory(person, contact);
+        }
+    }
+
+    /// <summary>How many people have a contact history, and how many contact records there are in total.</summary>
+    public (int People, int Records) HistoryCounts => (_contactHistory.Count, _contactHistory.Values.Sum(l => l.Count));
+
+    /// <summary>How many client ids the tracker has given a name.</summary>
+    public int KnownNameCount => _assignedNames.Count;
+
+    #endregion
+
     #region PUBLIC HELPERS
 
     public bool IsGuidOnBoard(Guid id) => _assignedNames.TryGetValue(id, out var name) && // never joined
@@ -182,6 +237,11 @@ public sealed class ContactTracker {
     }
 
     private void RecordContact(string person, Contact contact) {
+        AddToHistory(person, contact);
+        HistoryRevision++;
+    }
+
+    private void AddToHistory(string person, Contact contact) {
         if (!_contactHistory.TryGetValue(person, out var list)) {
             list = [];
             _contactHistory[person] = list;
@@ -211,6 +271,7 @@ public sealed class ContactTracker {
         if (_assignedNames.TryGetValue(clientId, out resolvedName!)) return; // otherwise get new name
         resolvedName = GetNextAvailableName(requestedName);
         _assignedNames[clientId] = resolvedName;
+        HistoryRevision++;
     }
 
     #endregion
