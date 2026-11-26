@@ -186,6 +186,10 @@ for example `flag <endpoint> jane` (the same argument order as `query <endpoint>
 * `person` is the resolved name shown by the tracker (`Jane-2`, not `Jane`), the same rule as a
   query. Names are matched ignoring case, as the tracker already does.
 * `flagId` is new for every run of `flag`. It ties the alerts back to the flag that caused them.
+  The tracker's `! INFECTION`, `! ALERT` and unknown-name warning lines end with its first 8 hex
+  characters (`[flag 5dd68d47]`), and its query line ends with `[query 1a2b3c4d]` from the query's
+  `correlationId`, so a redelivered message (also marked `(redelivered)`) can be told apart from
+  two separate ones.
 * `flaggedBy` is who ran the command, for the tracker's log. It is free text and can be empty.
 * `flag` publishes and exits. It does not wait for a reply, so it cannot tell whether the name was
   known. The tracker logs a warning when it does not know the name and sends no alerts.
