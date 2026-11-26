@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Task 3 extension (FR-04): marks a person as infected so the tracker alerts their contacts. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>flag</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Pbt205.Tracing\Pbt205.Tracing.csproj" />
+  </ItemGroup>
+</Project>

@@ -14,6 +14,7 @@ C# (.NET 10) prototypes that talk to each other through RabbitMQ.
 | `src/Pbt205.Tracing` | **Task 3** contracts and board (skeleton) |
 | `src/Person.Cli`, `src/Tracker.Cli` | **Task 3** command-line apps (`person.exe`, `tracker.exe`) |
 | `src/Query.Cli` | **Task 3** contact lookup (skeleton) |
+| `src/Flag.Cli` | **Task 3 extension** marks a person as infected (`flag.exe`, FR-04) |
 | `src/Tracing.Gui` | **Task 3** final product: environment window (Windows only) |
 
 Every project reuses `Pbt205.Messaging`. Before writing code for Tasks 2 or 3, read
@@ -197,6 +198,18 @@ the tracker sends one alert to each distinct person in their contact history, wi
 they met and where and when they last met. Each alert is routed by the alerted person's client
 id, so a person console only prints its own alerts, in red. The tracker logs every alert, and
 warns when the flagged name is unknown.
+
+**Flagging someone (FR-04).** `flag <endpoint> <person-id> [--by <name>]` publishes one
+`InfectionFlag` to the `infection` topic and exits, for example:
+
+```
+flag 100.74.122.113:5672 Jane-2 --by andrew
+```
+
+Use the name the tracker shows (`Jane-2`, not `Jane`); case does not matter. `--by` is optional
+and defaults to your login name. The command does not wait for a reply, so check the tracker
+console: it prints `! INFECTION` and one `! ALERT` line per contact, or a warning if it does not
+know the name.
 
 #### Tracing window (final product)
 
