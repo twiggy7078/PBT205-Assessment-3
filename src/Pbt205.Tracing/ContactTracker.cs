@@ -1,4 +1,4 @@
-﻿namespace Pbt205.Tracing;
+namespace Pbt205.Tracing;
 
 public sealed class ContactTracker {
     // Client identity resolution state
@@ -9,6 +9,18 @@ public sealed class ContactTracker {
     private readonly Dictionary<string, (int X, int Y)> _personPositions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, DateTimeOffset> _lastSeen = new(); // those currently on the board
     private readonly HashSet<Guid> _removed = []; // those taken off the board
+    private readonly HashSet<Guid> _heardOnPresence = []; // present clients that sent Joined/Heartbeat to this tracker
+    private readonly List<(Guid ClientId, string Person)> _replacedOnBoard = []; // announced by the next RemoveExpired
+
+    /// <summary>How long the tracker keeps someone with no heartbeat: three missed 2 s heartbeats.</summary>
+    public static readonly TimeSpan DefaultPresenceTimeout = TimeSpan.FromSeconds(6);
+
+    public ContactTracker(TimeSpan? presenceTimeout = null) {
+        PresenceTimeout = presenceTimeout ?? DefaultPresenceTimeout;
+    }
+
+    /// <summary>The expiry time. Also used to spot an old client's positions replayed after a restart.</summary>
+    public TimeSpan PresenceTimeout { get; }
 
     public bool TryUpdatePosition(
         Guid clientId,
@@ -18,14 +30,16 @@ public sealed class ContactTracker {
         DateTimeOffset movedAt,
         out string resolvedName,
         out IReadOnlyList<Contact> contactsMade) {
-        AssignName(clientId, requestedPerson, out resolvedName); // changed from original to new helper
-
-        // reject any in the _removed list
+        // reject any in the _removed list, before naming, so a late position from a removed or
+        // replaced client can't claim a name
         if (_removed.Contains(clientId)) {
+            resolvedName = _assignedNames.TryGetValue(clientId, out var oldName) ? oldName : requestedPerson;
             contactsMade = []; // needs to be set
             return false;
         }
-        
+
+        AssignName(clientId, requestedPerson, movedAt, out resolvedName);
+
         // client never before seen should implicitly join
         _lastSeen.TryAdd(clientId, movedAt);
 
@@ -110,9 +124,10 @@ public sealed class ContactTracker {
 
     public void Join(Guid clientId, string requestedName, DateTimeOffset now, out string assignedName) {
         _removed.Remove(clientId); // remove if found
-        _lastSeen[clientId] = now;
+        AssignName(clientId, requestedName, now, out assignedName); // before it counts as present itself
 
-        AssignName(clientId, requestedName, out assignedName);
+        _lastSeen[clientId] = now;
+        _heardOnPresence.Add(clientId);
     }
 
     public void Touch(Guid clientId, string personId, DateTimeOffset now) {
@@ -122,6 +137,7 @@ public sealed class ContactTracker {
         }
 
         _lastSeen[clientId] = now;
+        _heardOnPresence.Add(clientId);
     }
 
     public bool TryRemove(Guid clientId, out string person) {
@@ -130,21 +146,18 @@ public sealed class ContactTracker {
             return false;
         }
 
-        // take them off their square, if they have one yet
-        if (_personPositions.Remove(person, out var position) &&
-            _gridOccupancy.TryGetValue(position, out var occupants)) {
-            occupants.Remove(person);
-            if (occupants.Count == 0) _gridOccupancy.Remove(position);
-        }
-
-        _lastSeen.Remove(clientId);
-        _removed.Add(clientId);
+        TakeOffBoard(clientId, person);
         return true;
     }
 
+    /// <summary>
+    ///     Removes everyone not seen for <paramref name="maxAge" />. Also returns any stale client that
+    ///     was taken off the board because someone rejoined with its name, so the caller announces it.
+    /// </summary>
     public IReadOnlyList<(Guid ClientId, string Person)> RemoveExpired(DateTimeOffset now, TimeSpan maxAge) {
         var maxPast = now - maxAge;
-        var list = new List<(Guid ClientId, string Person)>();
+        var list = new List<(Guid ClientId, string Person)>(_replacedOnBoard);
+        _replacedOnBoard.Clear();
 
         _lastSeen.Where(c => c.Value <= maxPast).ToList().ForEach(c => {
             if (TryRemove(c.Key, out var name)) list.Add((c.Key, name)); // name comes straight from TryRemove
@@ -250,28 +263,62 @@ public sealed class ContactTracker {
         list.Add(contact);
     }
 
-    private string GetNextAvailableName(string baseName) {
-        var takenNames = new HashSet<string>(_assignedNames.Values, StringComparer.OrdinalIgnoreCase);
-        if (!takenNames.Contains(baseName))
-            return baseName;
+    private void TakeOffBoard(Guid clientId, string person) {
+        // take them off their square, if they have one yet
+        if (_personPositions.Remove(person, out var position) &&
+            _gridOccupancy.TryGetValue(position, out var occupants)) {
+            occupants.Remove(person);
+            if (occupants.Count == 0) _gridOccupancy.Remove(position);
+        }
 
-        var suffix = 2;
-        while (takenNames.Contains($"{baseName}-{suffix}")) suffix++;
-
-        return $"{baseName}-{suffix}";
+        _lastSeen.Remove(clientId);
+        _heardOnPresence.Remove(clientId);
+        _removed.Add(clientId);
     }
 
     /// <summary>
-    /// Helper that assigns appropriate name string to person
+    ///     True when the client holding a name is on the board now, so nobody else may have that name.
+    ///     A holder that is not present does not count. Nor does one that is present only because of
+    ///     positions (no Joined or Heartbeat reached this tracker yet) last seen more than
+    ///     <see cref="PresenceTimeout" /> before <paramref name="at" />: that is an old client's
+    ///     position replayed from the durable queue after a restart, and it would expire anyway.
     /// </summary>
-    /// <param name="clientId"></param>
-    /// <param name="resolvedName"></param>
-    private void AssignName(Guid clientId, string requestedName, out string resolvedName) {
-        // check if clientId already recorded
-        if (_assignedNames.TryGetValue(clientId, out resolvedName!)) return; // otherwise get new name
-        resolvedName = GetNextAvailableName(requestedName);
-        _assignedNames[clientId] = resolvedName;
-        HistoryRevision++;
+    private bool HolderBlocksName(Guid holder, DateTimeOffset at) {
+        if (!_lastSeen.TryGetValue(holder, out var lastSeen)) return false;
+        return _heardOnPresence.Contains(holder) || lastSeen > at - PresenceTimeout;
+    }
+
+    /// <summary>
+    ///     Gives a client id a name. A client that already has one keeps it. Otherwise the requested
+    ///     name is tried, then Name-2, Name-3 and so on: a name is taken only while the client holding
+    ///     it is on the board. A name held by a client that is not (it left, expired, or nobody is on
+    ///     the board yet after a restart) passes to the new client, with its contact history, and the
+    ///     old client id is marked removed so its late positions are ignored.
+    /// </summary>
+    private void AssignName(Guid clientId, string requestedName, DateTimeOffset at, out string resolvedName) {
+        if (_assignedNames.TryGetValue(clientId, out resolvedName!)) return;
+
+        for (var suffix = 1; ; suffix++) {
+            string candidate = suffix == 1 ? requestedName : $"{requestedName}-{suffix}";
+            var holders = _assignedNames
+                .Where(p => string.Equals(p.Value, candidate, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (holders.Any(h => HolderBlocksName(h.Key, at))) continue;
+
+            foreach (var (holder, heldName) in holders) {
+                // a stale holder still on the board is taken off it, and announced as expired
+                if (_lastSeen.ContainsKey(holder)) _replacedOnBoard.Add((holder, heldName));
+                TakeOffBoard(holder, heldName);
+                _assignedNames.Remove(holder);
+            }
+
+            // keep the spelling the history already uses when taking a name over
+            resolvedName = holders.Count > 0 ? holders[0].Value : candidate;
+            _assignedNames[clientId] = resolvedName;
+            HistoryRevision++;
+            return;
+        }
     }
 
     #endregion

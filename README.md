@@ -190,8 +190,10 @@ dotnet run --project src\Person.Cli -- 100.74.122.113:5672 Jacobo --board-size 4
 ```
 
 The tracker prints each move, and a CONTACT line whenever two people land on the same square.
-If two people start with the same name, the tracker renames the second to `Name-2`, and that is
-the name to use when looking them up.
+If two people are running at the same time with the same name, the tracker renames the second to
+`Name-2`, and that is the name to use when looking them up. A name is only taken while its holder
+is on the board: if Jane stops and starts her person app again, she gets `Jane` back, with her
+old contacts and future alerts.
 
 **History survives a restart (FR-08, TR-06).** The tracker saves its contact history, and the
 name it gave each client, to `tracker-history.json` in the folder it runs in, after every change.

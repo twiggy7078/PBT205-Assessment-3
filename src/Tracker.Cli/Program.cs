@@ -256,7 +256,7 @@ try {
             IReadOnlyList<(Guid ClientId, string Person)> expired;
             await stateLock.WaitAsync(shutdown.Token).ConfigureAwait(false);
             try {
-                expired = tracker.RemoveExpired(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(6));
+                expired = tracker.RemoveExpired(DateTimeOffset.UtcNow, tracker.PresenceTimeout);
             }
             finally {
                 stateLock.Release();
