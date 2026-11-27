@@ -62,6 +62,21 @@ public sealed class BoardView : Panel
         Invalidate();
     }
 
+    /// <summary>
+    ///     Takes a person off the board, with their orange ring, then redraws. Red rings are kept, since
+    ///     they follow the flagged name rather than one person app. Returns false if they were not shown.
+    /// </summary>
+    public bool Remove(Guid clientId)
+    {
+        _exposed.Remove(clientId);
+        if (!_people.Remove(clientId))
+        {
+            return false;
+        }
+        Invalidate();
+        return true;
+    }
+
     public void Clear()
     {
         _people.Clear();
