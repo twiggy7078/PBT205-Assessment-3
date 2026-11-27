@@ -118,10 +118,14 @@ public sealed class ContactHistoryStoreTests : IDisposable
 
         ContactTracker after = Restart(before);
 
-        // the second jane comes back under the same name, and a new jane is jane-3
+        // the second jane comes back under the same name. A new client asking for jane takes the
+        // name over, because its old holder is not on the board. One more jane, while both are
+        // present, is jane-3.
         after.Join(otherJane, "jane", T0.AddMinutes(2), out string returning);
+        after.Join(Guid.NewGuid(), "jane", T0.AddMinutes(2), out string rejoined);
         after.Join(Guid.NewGuid(), "jane", T0.AddMinutes(2), out string newcomer);
         Assert.Equal("jane-2", returning);
+        Assert.Equal("jane", rejoined);
         Assert.Equal("jane-3", newcomer);
     }
 

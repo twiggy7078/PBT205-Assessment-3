@@ -96,9 +96,14 @@ Matching rules, agreed as a group:
   clamp: it trusts the positions it receives.
 * **Board size travels in every position (v2, FR-07).** In version 1 board size was a convention
   (option A, 3 October). Version 2 replaces that: see [Board size](#board-size-fr-07) below.
-* **Duplicate names are renamed.** If two people start with the same identifier, the tracker gives
-  the second one `Name-2`. The person's own console still shows the name it was started with, so a
-  lookup has to use the resolved name shown by the tracker.
+* **Duplicate names are renamed, but only while both people are on the board.** A name is taken
+  only while the client holding it is present. If two people are running at the same time with the
+  same identifier, the tracker gives the second one `Name-2` (or the next free suffix). The person's
+  own console still shows the name it was started with, so a lookup has to use the resolved name
+  shown by the tracker. If the holder of a name is not on the board (it left, expired, or nobody has
+  re-joined yet after a tracker restart), a new client asking for that name takes it over: it is the
+  same person restarting their app, so they keep the name's contact history and receive its future
+  alerts. The old `clientId` is then treated as removed and its late positions are ignored.
 
 ## Version 2: the Assessment 3 extension
 
@@ -159,6 +164,14 @@ Rules:
 * **A removed person is never in a new contact (FR-03).** The tracker takes them off their square
   at once. It ignores positions from a `clientId` it does not currently have on the board. A
   removed person who comes back (heartbeats start again) is treated as a new `Joined`.
+* **Restarting a person app keeps the name.** A new `clientId` asking for a name whose holder is
+  not on the board takes the name over, with its contact history, and the old `clientId` is
+  treated as removed: a late position from it is ignored and cannot claim a name. If the old
+  `clientId` itself comes back while the name is in use, it is a duplicate and gets `Name-2`.
+  An old client's positions replayed from the durable queue after a tracker restart do not hold the
+  name either: a holder that only sent positions (no `Joined` or `Heartbeat` to this tracker) and
+  was last seen more than 6 seconds before the newcomer counts as gone, and is announced with
+  `Removed` (reason `Expired`).
 * **The tracker is the one source of truth for who is on the board.** The window removes a marker
   only on `Removed`, never on `Left` or a missing heartbeat, so the window and the tracker always
   agree. The window can ignore `Joined` and `Heartbeat`.
@@ -307,8 +320,9 @@ runs in; `tracker <endpoint> --history <path>` chooses another.
 
 * **Restored:** every contact (newest first, for both people, as before) and the name given to
   each client id. So after a restart a query for someone still returns their contacts, a flag still
-  alerts their contacts by `clientId`, a returning client keeps its name (`Jane-2`), and a new
-  `Jane` is still renamed.
+  alerts their contacts by `clientId`, and a returning client keeps its name (`Jane-2`). Nobody is
+  on the board after a restart, so a new client asking for a known name takes it over (the person
+  restarted their app); a second `Jane` running at the same time is still renamed.
 * **Not restored:** who is on the board and where, last-seen times, and board size warnings.
   People re-join through `presence` (and their next position) as these contracts already say.
 * **Missing file:** a first run. The tracker starts empty.
