@@ -8,9 +8,11 @@ namespace Pbt205.Tracing.Gui;
 /// Task 3 final product. Shows the environment with everyone's current position, and looks up
 /// who a person has been in contact with.
 ///
-/// The window reads the "position", "infection" and "alert" topics and uses the "query" and
-/// "query-response" topics. The tracker still does all of the work: this window records nothing
+/// The window reads the "position", "presence", "infection" and "alert" topics and uses the "query"
+/// and "query-response" topics. The tracker still does all of the work: this window records nothing
 /// itself. Alerts (FR-06) are listed as they arrive and exposed people are ringed on the board.
+/// People are taken off the board only when the tracker sends Removed on "presence" (they left or
+/// expired); Joined, Heartbeat and Left are the tracker's to judge.
 /// </summary>
 public sealed class MainForm : Form
 {
@@ -34,6 +36,9 @@ public sealed class MainForm : Form
     private readonly Label _status = new() { Text = "Not connected.", AutoSize = true, Padding = new Padding(4, 6, 4, 6) };
 
     private MessageBus? _bus;
+
+    /// <summary>People the tracker removed. Late positions from them are ignored until they join again.</summary>
+    private readonly RemovedClients _removedClients = new();
 
     /// <summary>The query this window is waiting for an answer to. Answers to anything else are ignored.</summary>
     private Guid _pendingQuery = Guid.Empty;
@@ -157,6 +162,16 @@ public sealed class MainForm : Form
                 },
                 ex => RunOnUiThread(() => SetStatus(ex.Message)));
 
+            // The tracker's Removed messages take people off the board when they leave or expire.
+            await bus.SubscribeAsync<PresenceMessage>(
+                Topics.Presence, "#",
+                (presence, _) =>
+                {
+                    RunOnUiThread(() => ApplyPresence(presence));
+                    return Task.CompletedTask;
+                },
+                ex => RunOnUiThread(() => SetStatus(ex.Message)));
+
             await bus.SubscribeAsync<ContactQueryResponse>(
                 Topics.QueryResponse, "#",
                 (response, _) =>
@@ -208,6 +223,7 @@ public sealed class MainForm : Form
         _bus = null;
         _queryButton.Enabled = false;
         _connectButton.Text = "Connect";
+        _removedClients.Clear();
         if (bus is not null)
         {
             await bus.DisposeAsync();
@@ -256,6 +272,10 @@ public sealed class MainForm : Form
             SetStatus("Ignored a position message with no person on it.");
             return;
         }
+        if (_removedClients.IsRemoved(position.ClientId))
+        {
+            return; // A late position from someone the tracker already removed.
+        }
 
         _board.Update(new PersonMarker(position.ClientId, position.Person, position.X, position.Y, position.MovedAt));
 
@@ -282,6 +302,27 @@ public sealed class MainForm : Form
         {
             _peopleRows[index] = row;
         }
+    }
+
+    /// <summary>Takes someone off the board when the tracker removes them. Always called on the UI thread.</summary>
+    private void ApplyPresence(PresenceMessage presence)
+    {
+        if (!_removedClients.Apply(presence))
+        {
+            return; // Joined, Heartbeat and Left: the tracker decides when someone is gone.
+        }
+
+        _board.Remove(presence.ClientId);
+        for (int i = _peopleRows.Count - 1; i >= 0; i--)
+        {
+            if (_peopleRows[i].ClientId == presence.ClientId)
+            {
+                _peopleRows.RemoveAt(i);
+            }
+        }
+
+        string reason = presence.Reason?.ToString() ?? "removed";
+        SetStatus($"{presence.Person} left the board ({reason}).");
     }
 
     /// <summary>Shows the tracker's answer, if it is the one we asked for.</summary>

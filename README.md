@@ -250,3 +250,6 @@ everyone on the board as they move, lists who it has seen, and looks up a person
 name and press Find contacts, or double-click someone in the list. The tracker must be running for
 lookups to be answered. This project needs Windows, since it uses WinForms. The window also lists
 every exposure alert as it arrives, rings the infected person red and each alerted person orange.
+It also reads the `presence` topic and takes people off the board and out of the list when the
+tracker removes them: straight away when they press Ctrl+C (Left), or after 6 seconds without a
+heartbeat (Expired). A late position from a removed person is ignored until that person joins again.
